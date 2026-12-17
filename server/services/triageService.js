@@ -373,7 +373,7 @@ const findSimilarIssues = async ({
     description,
     project,
     excludeIssueId,
-    threshold: SIMILARITY_THRESHOLD,
+    threshold: DUPLICATE_SIMILARITY_THRESHOLD,
     maxResults: MAX_SIMILAR_RESULTS,
   });
   return matches;

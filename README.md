@@ -58,7 +58,9 @@ devtrack/
     ├── routes/                       # Express routers under /api/*
     ├── scripts/
     │   └── migrateIssueKeys.js       # Non-destructive, idempotent DEV-1xx backfill script
-    └── services/                     # issueKeyService, githubLinkService, slaService, triageService
+    ├── services/                     # issueKeyService, githubLinkService, slaService, triageService
+    └── test/
+        └── triage.test.js            # Node built-in unit tests (node:test) for similarity thresholds
 ```
 
 ---
@@ -168,11 +170,25 @@ Open `http://localhost:5173`.
 
 ## Testing & Verification Status
 
+### Unit Tests (Node.js Built-In Test Runner)
+```powershell
+cd D:\devtrack\server
+npm test
+```
+- **Coverage (`server/test/triage.test.js`):** Exercises `findSimilarIssues`, `analyzeIssueTriage`, and `findPossibleDuplicates` with stubbed `Issue.find` queries (zero database/network dependency):
+  - Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`) and invalid env fallback (`""`, `"0"`, negative, `> 1`, `NaN`, `Infinity` -> `0.2`)
+  - Custom valid threshold (`0.35`, `1`) applied consistently across both Smart Triage similarity and Duplicate Detection
+  - Boundary matching below, equal to, and above threshold (`0.17` vs `0.20` vs `0.50`, and `0.33` vs `0.35` vs `0.44`)
+  - Empty/short query short-circuiting, candidate limit (`200`), preview truncation, and `project`/`excludeIssueId` query scoping
+- **Latest Result:** **4 suites, 7 tests, 7 passed, 0 failed** (`npm test`).
+
 ### Static & Build Commands
 ```powershell
-# Backend syntax check (all 29 server .js files passed)
+# Backend syntax check (recursively checks all 30 server .js files, excluding node_modules)
 cd D:\devtrack\server
-node --check server.js
+Get-ChildItem -Recurse -Filter *.js |
+  Where-Object { $_.FullName -notmatch '\\node_modules\\' } |
+  ForEach-Object { node --check $_.FullName }
 
 # Frontend lint & production build (oxlint: 0 warnings, 0 errors; vite build passed)
 cd D:\devtrack\client
