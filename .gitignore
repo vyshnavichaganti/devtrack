@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Environment variables (never commit real secrets)
+.env
+.env.local
+.env.*.local
+
+# Production builds
+dist/
+dist-ssr/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS, CLI, and editor files
+.DS_Store
+Thumbs.db
+.sf/
+.vscode/*
+!.vscode/extensions.json
+.idea/
