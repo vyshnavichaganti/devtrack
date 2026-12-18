@@ -128,6 +128,10 @@ const ensureIssueKeysMigrated = async () => {
   return migrationPromise;
 };
 
+const resetIssueKeyMigrationState = () => {
+  migrationPromise = null;
+};
+
 module.exports = {
   ISSUE_COUNTER_ID,
   ISSUE_KEY_PREFIX,
@@ -137,4 +141,5 @@ module.exports = {
   getNextIssueKey,
   backfillMissingIssueKeys,
   ensureIssueKeysMigrated,
+  resetIssueKeyMigrationState,
 };

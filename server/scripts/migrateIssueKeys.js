@@ -1,5 +1,7 @@
 const path = require('node:path');
-require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+if (process.env.NODE_ENV !== 'test') {
+  require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+}
 
 const mongoose = require('mongoose');
 const connectDB = require('../config/db');
@@ -16,13 +18,17 @@ const runMigration = async () => {
   }
 };
 
-runMigration()
-  .catch((error) => {
-    console.error(`Issue key migration failed: ${error.message}`);
-    process.exitCode = 1;
-  })
-  .finally(async () => {
-    if (mongoose.connection.readyState !== 0) {
-      await mongoose.disconnect();
-    }
-  });
+if (require.main === module) {
+  runMigration()
+    .catch((error) => {
+      console.error(`Issue key migration failed: ${error.message}`);
+      process.exitCode = 1;
+    })
+    .finally(async () => {
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect();
+      }
+    });
+}
+
+module.exports = { runMigration };
