@@ -34,6 +34,15 @@
   border-bottom: 1px solid var(--border);
 }
 
+.brand-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.sidebar-close-btn {
+  display: none;
+}
+
 .brand-mark {
   width: 36px;
   height: 36px;
@@ -737,7 +746,7 @@
 }
 
 .data-table th {
-  padding: 11px 16px;
+  padding: 10px 12px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -748,7 +757,7 @@
 }
 
 .data-table td {
-  padding: 12px 16px;
+  padding: 11px 12px;
   border-bottom: 1px solid var(--border);
   vertical-align: middle;
 }
@@ -783,7 +792,7 @@
 .issue-cell-desc {
   font-size: 12px;
   color: var(--text-muted);
-  max-width: 340px;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -795,7 +804,7 @@
 
 .row-actions {
   display: inline-flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 .pagination-bar {
@@ -1184,7 +1193,8 @@
     z-index: 35;
   }
 
-  .menu-toggle {
+  .menu-toggle,
+  .sidebar-close-btn {
     display: inline-grid;
     place-items: center;
   }
@@ -2206,6 +2216,17 @@
 }
 
 @media (max-width: 640px) {
+  .topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+    padding: 12px 16px;
+  }
+
+  .topbar-actions {
+    justify-content: flex-start;
+  }
+
   .sla-summary-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

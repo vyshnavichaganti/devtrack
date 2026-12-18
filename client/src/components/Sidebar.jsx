@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard' },
   { id: 'projects', label: 'Projects' },
@@ -21,6 +23,17 @@ export function Sidebar({
 }) {
   const dbConnected = health?.database === 'connected';
 
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onCloseMobile]);
+
   const getBadge = (id) => {
     if (id === 'projects') return projectCount;
     if (id === 'sprints') return sprintCount;
@@ -42,10 +55,18 @@ export function Sidebar({
           <div className="brand-mark" aria-hidden="true">
             DT
           </div>
-          <div>
+          <div className="brand-copy">
             <div className="brand-name">DevTrack</div>
             <div className="brand-subtitle">Issue Tracker</div>
           </div>
+          <button
+            type="button"
+            className="icon-button sidebar-close-btn"
+            onClick={onCloseMobile}
+            aria-label="Close navigation menu"
+          >
+            ✕
+          </button>
         </div>
 
         <nav className="sidebar-nav" aria-label="Main navigation">

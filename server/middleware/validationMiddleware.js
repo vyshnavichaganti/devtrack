@@ -658,12 +658,19 @@ const validateAnalyticsQuery = (req, res, next) => {
     errors.push('Sprint filter must be a valid MongoDB ObjectId or "unassigned"');
   }
 
-  const parseDateParam = (value, label) => {
-    if (typeof value !== 'string' || Number.isNaN(new Date(value).getTime())) {
+  const parseDateParam = (value, label, isEndDate = false) => {
+    if (typeof value !== 'string') {
       errors.push(`${label} must be a valid ISO date`);
       return null;
     }
-    return new Date(value);
+    const normalized =
+      isEndDate && /^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T23:59:59.999Z` : value;
+    const parsed = new Date(normalized);
+    if (Number.isNaN(parsed.getTime())) {
+      errors.push(`${label} must be a valid ISO date`);
+      return null;
+    }
+    return parsed;
   };
 
   const parsedStart =
@@ -672,7 +679,7 @@ const validateAnalyticsQuery = (req, res, next) => {
       : null;
   const parsedEnd =
     endDate !== undefined && endDate !== ''
-      ? parseDateParam(endDate, 'End date')
+      ? parseDateParam(endDate, 'End date', true)
       : null;
 
   if (parsedStart && parsedEnd && parsedEnd < parsedStart) {

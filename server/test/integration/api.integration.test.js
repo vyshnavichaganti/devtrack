@@ -587,4 +587,574 @@ describe('DevTrack API Integration Tests (Supertest + MongoMemoryServer)', () =>
       assert.equal(leftoverActivities, 0);
     });
   });
+
+  describe('G. SLA calculations and native SLA filtering', () => {
+    it('computes priority policy SLAs, supports custom dueDate overrides, and filters by slaStatus', async () => {
+      const projA = await createTestProject({ name: 'SLA Project A' });
+      const projB = await createTestProject({ name: 'SLA Project B' });
+      const nowMs = Date.now();
+
+      // Verify policy target hours across all four priority levels
+      const expectedHours = [
+        ['critical', 24],
+        ['high', 48],
+        ['medium', 120],
+        ['low', 240],
+      ];
+      for (const [priority, hours] of expectedHours) {
+        const res = await request(app)
+          .post('/api/issues')
+          .send({ title: `${priority} SLA check`, project: projA._id, priority })
+          .expect(201);
+        assert.equal(res.body.data.sla.targetHours, hours);
+        assert.equal(res.body.data.sla.isCustomDueDate, false);
+        assert.equal(res.body.data.sla.status, 'on-track');
+      }
+
+      // Custom dueDate override and clearing back to policy SLA
+      const customRes = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Custom deadline task',
+          project: projB._id,
+          priority: 'high',
+          dueDate: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+        })
+        .expect(201);
+      assert.equal(customRes.body.data.sla.isCustomDueDate, true);
+      assert.equal(customRes.body.data.sla.status, 'at-risk');
+
+      const clearedDueRes = await request(app)
+        .put(`/api/issues/${customRes.body.data._id}`)
+        .send({ dueDate: '' })
+        .expect(200);
+      assert.equal(clearedDueRes.body.data.sla.isCustomDueDate, false);
+      assert.equal(clearedDueRes.body.data.sla.status, 'on-track');
+
+      // Seed distinct SLA states for native MongoDB $expr filtering
+      const atRiskRes = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Open at-risk issue',
+          project: projA._id,
+          priority: 'high',
+          dueDate: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+        })
+        .expect(201);
+
+      const breachedOpenRes = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Open breached issue',
+          project: projA._id,
+          priority: 'critical',
+          dueDate: new Date(nowMs - 2 * 60 * 60 * 1000).toISOString(),
+        })
+        .expect(201);
+
+      const metDoneRes = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Completed met SLA issue',
+          project: projA._id,
+          priority: 'medium',
+          status: 'done',
+          dueDate: new Date(nowMs + 8 * 60 * 60 * 1000).toISOString(),
+        })
+        .expect(201);
+      assert.equal(metDoneRes.body.data.sla.status, 'met');
+
+      const breachedDoneRes = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Completed late breached SLA issue',
+          project: projB._id,
+          priority: 'medium',
+          status: 'done',
+          dueDate: new Date(nowMs - 3 * 60 * 60 * 1000).toISOString(),
+        })
+        .expect(201);
+      assert.equal(breachedDoneRes.body.data.sla.status, 'breached');
+
+      const onTrackList = await request(app).get('/api/issues?slaStatus=on-track&limit=20').expect(200);
+      assert.equal(onTrackList.body.pagination.total, 5);
+      assert.ok(onTrackList.body.data.every((item) => item.sla.status === 'on-track'));
+
+      const atRiskList = await request(app).get('/api/issues?slaStatus=at-risk').expect(200);
+      assert.equal(atRiskList.body.pagination.total, 1);
+      assert.equal(atRiskList.body.data[0]._id, atRiskRes.body.data._id);
+
+      const breachedList = await request(app).get('/api/issues?slaStatus=breached').expect(200);
+      assert.equal(breachedList.body.pagination.total, 2);
+      const breachedIds = breachedList.body.data.map((i) => i._id).sort();
+      assert.deepEqual(
+        breachedIds,
+        [breachedOpenRes.body.data._id, breachedDoneRes.body.data._id].sort()
+      );
+
+      const projABreached = await request(app)
+        .get(`/api/issues?project=${projA._id}&slaStatus=breached`)
+        .expect(200);
+      assert.equal(projABreached.body.pagination.total, 1);
+      assert.equal(projABreached.body.data[0]._id, breachedOpenRes.body.data._id);
+
+      const metList = await request(app).get('/api/issues?slaStatus=met').expect(200);
+      assert.equal(metList.body.pagination.total, 1);
+      assert.equal(metList.body.data[0]._id, metDoneRes.body.data._id);
+
+      const badSlaQuery = await request(app).get('/api/issues?slaStatus=invalid').expect(400);
+      assert.equal(badSlaQuery.body.success, false);
+      assert.match(badSlaQuery.body.message, /SLA status filter/i);
+    });
+  });
+
+  describe('H. Sprint lifecycle, transitions, and deletion rules', () => {
+    it('enforces sprint transitions, single active sprint rule, progress calculation, and deletion conflicts', async () => {
+      const projA = await createTestProject({ name: 'Sprint Alpha' });
+      const projB = await createTestProject({ name: 'Sprint Beta' });
+
+      // Invalid date range rejected
+      const badDates = await request(app)
+        .post('/api/sprints')
+        .send({
+          name: 'Reversed Dates Sprint',
+          project: projA._id,
+          startDate: '2026-12-15T00:00:00.000Z',
+          endDate: '2026-12-01T00:00:00.000Z',
+        })
+        .expect(400);
+      assert.equal(badDates.body.success, false);
+      assert.match(badDates.body.message, /End date must be after start date/i);
+
+      // Planned -> Active transition
+      const sprint1Res = await request(app)
+        .post('/api/sprints')
+        .send({
+          name: 'Sprint 1',
+          goal: 'Verify lifecycle',
+          project: projA._id,
+          status: 'planned',
+          startDate: '2026-12-01T00:00:00.000Z',
+          endDate: '2026-12-14T23:59:59.000Z',
+        })
+        .expect(201);
+      const sprint1Id = sprint1Res.body.data._id;
+
+      await request(app)
+        .put(`/api/sprints/${sprint1Id}`)
+        .send({ status: 'active' })
+        .expect(200);
+
+      // Second active sprint in the same project rejected with 409
+      const secondSprintPost = await request(app)
+        .post('/api/sprints')
+        .send({
+          name: 'Competing Active Sprint',
+          project: projA._id,
+          status: 'active',
+          startDate: '2026-12-15T00:00:00.000Z',
+          endDate: '2026-12-28T23:59:59.000Z',
+        })
+        .expect(409);
+      assert.equal(secondSprintPost.body.success, false);
+      assert.match(secondSprintPost.body.message, /already has an active sprint/i);
+
+      const plannedSprint2 = await request(app)
+        .post('/api/sprints')
+        .send({
+          name: 'Sprint 2 Planned',
+          project: projA._id,
+          status: 'planned',
+          startDate: '2026-12-15T00:00:00.000Z',
+          endDate: '2026-12-28T23:59:59.000Z',
+        })
+        .expect(201);
+
+      const activateCompetingRes = await request(app)
+        .put(`/api/sprints/${plannedSprint2.body.data._id}`)
+        .send({ status: 'active' })
+        .expect(409);
+      assert.equal(activateCompetingRes.body.success, false);
+      assert.match(activateCompetingRes.body.message, /already has an active sprint/i);
+
+      // Assign done (5 pts) + todo (3 pts) issues and verify live progress
+      const doneIssue = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Done sprint story',
+          project: projA._id,
+          sprint: sprint1Id,
+          status: 'done',
+          storyPoints: 5,
+        })
+        .expect(201);
+
+      const todoIssue = await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Open sprint story',
+          project: projA._id,
+          sprint: sprint1Id,
+          status: 'todo',
+          storyPoints: 3,
+        })
+        .expect(201);
+
+      const sprintDetail = await request(app).get(`/api/sprints/${sprint1Id}`).expect(200);
+      assert.deepEqual(sprintDetail.body.data.progress, {
+        totalIssues: 2,
+        completedIssues: 1,
+        remainingIssues: 1,
+        totalStoryPoints: 8,
+        completedStoryPoints: 5,
+        completionPercentage: 50,
+      });
+
+      // Moving or deleting sprint while issues are assigned returns 409
+      const moveBlocked = await request(app)
+        .put(`/api/sprints/${sprint1Id}`)
+        .send({ project: projB._id })
+        .expect(409);
+      assert.equal(moveBlocked.body.success, false);
+      assert.match(moveBlocked.body.message, /Cannot move sprint to another project/i);
+
+      const deleteBlocked = await request(app).delete(`/api/sprints/${sprint1Id}`).expect(409);
+      assert.equal(deleteBlocked.body.success, false);
+      assert.match(deleteBlocked.body.message, /still assigned/i);
+
+      // Complete open issue -> transition sprint to completed -> verify completed cannot reopen
+      await request(app)
+        .put(`/api/issues/${todoIssue.body.data._id}`)
+        .send({ status: 'done' })
+        .expect(200);
+
+      await request(app)
+        .put(`/api/sprints/${sprint1Id}`)
+        .send({ status: 'completed' })
+        .expect(200);
+
+      const reopenBlocked = await request(app)
+        .put(`/api/sprints/${sprint1Id}`)
+        .send({ status: 'active' })
+        .expect(400);
+      assert.equal(reopenBlocked.body.success, false);
+      assert.match(reopenBlocked.body.message, /Invalid sprint status transition/i);
+
+      // Unassigning issues allows deleting Sprint 1 cleanly
+      await request(app)
+        .put(`/api/issues/${doneIssue.body.data._id}`)
+        .send({ sprint: null })
+        .expect(200);
+      await request(app)
+        .put(`/api/issues/${todoIssue.body.data._id}`)
+        .send({ sprint: null })
+        .expect(200);
+
+      await request(app).delete(`/api/sprints/${sprint1Id}`).expect(200);
+      await request(app).get(`/api/sprints/${sprint1Id}`).expect(404);
+    });
+  });
+
+  describe('I. Analytics, Smart Triage, and Duplicate Detection endpoints', () => {
+    it('aggregates live analytics accurately across filters and handles empty DB & invalid queries', async () => {
+      // Empty database response
+      const emptyAnalytics = await request(app).get('/api/analytics').expect(200);
+      assert.equal(emptyAnalytics.body.data.issueStats.totalIssues, 0);
+      assert.equal(emptyAnalytics.body.data.resolution.averageHours, null);
+      assert.equal(emptyAnalytics.body.data.sla.compliancePercentage, null);
+      assert.equal(emptyAnalytics.body.data.sprints.totalSprints, 0);
+
+      const projA = await createTestProject({ name: 'Analytics Alpha' });
+      const projB = await createTestProject({ name: 'Analytics Beta' });
+
+      const sprintA = (
+        await request(app)
+          .post('/api/sprints')
+          .send({
+            name: 'Alpha Active',
+            project: projA._id,
+            status: 'active',
+            startDate: '2026-12-01T00:00:00.000Z',
+            endDate: '2026-12-15T23:59:59.000Z',
+          })
+          .expect(201)
+      ).body.data;
+
+      await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Done sprint work',
+          project: projA._id,
+          sprint: sprintA._id,
+          status: 'done',
+          priority: 'high',
+          storyPoints: 8,
+          assignee: 'Asha',
+        })
+        .expect(201);
+
+      await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Open backlog task',
+          project: projA._id,
+          status: 'todo',
+          priority: 'critical',
+        })
+        .expect(201);
+
+      await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Beta project task',
+          project: projB._id,
+          status: 'in-progress',
+          priority: 'low',
+          assignee: 'Vikram',
+        })
+        .expect(201);
+
+      const allRes = await request(app).get('/api/analytics').expect(200);
+      assert.deepEqual(allRes.body.data.issueStats, {
+        totalIssues: 3,
+        openIssues: 2,
+        completedIssues: 1,
+        byPriority: { low: 1, medium: 0, high: 1, critical: 1 },
+        byStatus: { todo: 1, 'in-progress': 1, done: 1 },
+      });
+      assert.equal(allRes.body.data.resolution.resolvedCount, 1);
+      assert.equal(typeof allRes.body.data.resolution.averageHours, 'number');
+      assert.equal(allRes.body.data.resolution.trends.length, 1);
+      assert.equal(allRes.body.data.resolution.trends[0].created, 3);
+      assert.equal(allRes.body.data.resolution.trends[0].completed, 1);
+      assert.equal(allRes.body.data.workload.unassignedCount, 1);
+      assert.equal(allRes.body.data.workload.assignees.length, 3);
+      assert.equal(allRes.body.data.sprints.totalSprints, 1);
+      assert.equal(allRes.body.data.sprints.activeSprints, 1);
+      assert.equal(allRes.body.data.sprints.totalStoryPoints, 8);
+      assert.equal(allRes.body.data.sprints.completedStoryPoints, 8);
+      assert.equal(allRes.body.data.sla.met, 1);
+      assert.equal(allRes.body.data.sla.compliancePercentage, 100);
+
+      // Project filter
+      const projARes = await request(app)
+        .get(`/api/analytics?project=${projA._id}`)
+        .expect(200);
+      assert.equal(projARes.body.data.issueStats.totalIssues, 2);
+      assert.equal(projARes.body.data.sprints.totalSprints, 1);
+
+      // Sprint unassigned filter
+      const unassignedRes = await request(app)
+        .get(`/api/analytics?project=${projA._id}&sprint=unassigned`)
+        .expect(200);
+      assert.equal(unassignedRes.body.data.issueStats.totalIssues, 1);
+      assert.equal(unassignedRes.body.data.sprints.totalSprints, 0);
+
+      // Same-day date range from UTC midnight through YYYY-MM-DD end-of-day
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const startOfDay = `${todayIso}T00:00:00.000Z`;
+      const dateRangeRes = await request(app)
+        .get(`/api/analytics?startDate=${startOfDay}&endDate=${todayIso}`)
+        .expect(200);
+      assert.equal(dateRangeRes.body.data.issueStats.totalIssues, 3);
+
+      // Same-day non-midnight startDate with date-only endDate is valid (23:59:59.999Z)
+      await request(app)
+        .get('/api/analytics?startDate=2026-12-18T12:00:00.000Z&endDate=2026-12-18')
+        .expect(200);
+
+      // Timezone offset crossing UTC midnight (2026-12-18T22:00-05:00 = 2026-12-19T03:00Z > 2026-12-18T23:59:59.999Z)
+      const tzCrossRes = await request(app)
+        .get(
+          `/api/analytics?startDate=${encodeURIComponent('2026-12-18T22:00:00-05:00')}&endDate=2026-12-18`
+        )
+        .expect(400);
+      assert.equal(tzCrossRes.body.success, false);
+      assert.match(tzCrossRes.body.message, /End date must be on or after start date/i);
+
+      // Invalid analytics filter params rejected
+      const badProject = await request(app).get('/api/analytics?project=invalid').expect(400);
+      assert.equal(badProject.body.success, false);
+      assert.match(badProject.body.message, /Project filter must be a valid MongoDB ObjectId/i);
+
+      const reversedDates = await request(app)
+        .get('/api/analytics?startDate=2026-12-20&endDate=2026-12-01')
+        .expect(400);
+      assert.equal(reversedDates.body.success, false);
+      assert.match(reversedDates.body.message, /End date must be on or after start date/i);
+    });
+
+    it('analyzes triage priority and detects duplicate candidates over HTTP', async () => {
+      const projA = await createTestProject({ name: 'Triage Alpha' });
+      const projB = await createTestProject({ name: 'Triage Beta' });
+
+      const existingAuth = (
+        await request(app)
+          .post('/api/issues')
+          .send({
+            title: 'Production payment gateway authentication failure returns HTTP 500',
+            description: 'All users fail checkout payment login with 500 internal error.',
+            project: projA._id,
+            priority: 'critical',
+          })
+          .expect(201)
+      ).body.data;
+
+      await request(app)
+        .post('/api/issues')
+        .send({
+          title: 'Production payment gateway timeout in beta region',
+          description: 'Unrelated project payment gateway incident.',
+          project: projB._id,
+          priority: 'high',
+        })
+        .expect(201);
+
+      const criticalTriage = await request(app)
+        .post('/api/triage/analyze')
+        .send({
+          title: 'Production payment gateway outage and authentication bypass',
+          description:
+            'All users affected during production outage. Security token leak causes 500 internal failure and no workaround exists.',
+          project: projA._id,
+        })
+        .expect(200);
+      assert.equal(criticalTriage.body.data.recommendation.priority, 'critical');
+      assert.ok(criticalTriage.body.data.recommendation.confidence >= 0.7);
+      assert.ok(criticalTriage.body.data.recommendation.reasons.length >= 2);
+      assert.equal(criticalTriage.body.data.similarIssues.length, 1);
+      assert.equal(criticalTriage.body.data.similarIssues[0].issueKey, existingAuth.issueKey);
+
+      // excludeIssueId prevents matching itself
+      const selfExcludedTriage = await request(app)
+        .post('/api/triage/analyze')
+        .send({
+          title: existingAuth.title,
+          description: existingAuth.description,
+          project: projA._id,
+          excludeIssueId: existingAuth._id,
+        })
+        .expect(200);
+      assert.equal(selfExcludedTriage.body.data.similarIssues.length, 0);
+
+      // Low-severity cosmetic copy check
+      const lowTriage = await request(app)
+        .post('/api/triage/analyze')
+        .send({
+          title: 'Minor typo cosmetic alignment in docs readme',
+          description: 'Spacing whitespace nitpick.',
+        })
+        .expect(200);
+      assert.equal(lowTriage.body.data.recommendation.priority, 'low');
+      assert.ok(lowTriage.body.data.recommendation.missingFactors.length > 0);
+
+      // Duplicate check endpoint
+      const dupRes = await request(app)
+        .post('/api/issues/duplicates')
+        .send({
+          title: 'Production payment gateway authentication failure HTTP 500',
+          description: 'Checkout payment login failure 500.',
+          project: projA._id,
+        })
+        .expect(200);
+      assert.equal(dupRes.body.data.method, 'rule-based-jaccard');
+      assert.equal(dupRes.body.data.possibleMatches.length, 1);
+      assert.equal(dupRes.body.data.possibleMatches[0].issueKey, existingAuth.issueKey);
+
+      const shortDupRes = await request(app)
+        .post('/api/issues/duplicates')
+        .send({ title: 'a', description: '' })
+        .expect(200);
+      assert.deepEqual(shortDupRes.body.data.possibleMatches, []);
+
+      // Invalid payloads & missing projects
+      await request(app).post('/api/triage/analyze').send({ title: 'x' }).expect(400);
+      await request(app).post('/api/issues/duplicates').send({}).expect(400);
+      await request(app)
+        .post('/api/triage/analyze')
+        .send({
+          title: 'Valid title for missing project',
+          project: new mongoose.Types.ObjectId().toString(),
+        })
+        .expect(404);
+      await request(app)
+        .post('/api/issues/duplicates')
+        .send({
+          title: 'Valid title',
+          project: new mongoose.Types.ObjectId().toString(),
+        })
+        .expect(404);
+    });
+  });
+
+  describe('J. Health, security headers, CORS, link update, and comment deletion', () => {
+    it('verifies health/readiness, security headers, CORS allowlist, link editing, and comment removal', async () => {
+      const healthRes = await request(app).get('/api/health').expect(200);
+      assert.equal(healthRes.body.success, true);
+      assert.equal(healthRes.body.database, 'connected');
+      assert.equal(healthRes.body.environment, 'test');
+      assert.equal(healthRes.headers['x-content-type-options'], 'nosniff');
+      assert.equal(healthRes.headers['x-frame-options'], 'DENY');
+      assert.equal(healthRes.headers['referrer-policy'], 'no-referrer');
+      assert.equal(healthRes.headers['x-powered-by'], undefined);
+
+      const readyRes = await request(app).get('/api/health/ready').expect(200);
+      assert.equal(readyRes.body.success, true);
+      assert.equal(readyRes.body.database, 'connected');
+
+      // CORS allows configured localhost origin and blocks untrusted origins
+      const allowedCors = await request(app)
+        .get('/api/projects')
+        .set('Origin', 'http://localhost:5173')
+        .expect(200);
+      assert.equal(allowedCors.headers['access-control-allow-origin'], 'http://localhost:5173');
+
+      const blockedCors = await request(app)
+        .get('/api/projects')
+        .set('Origin', 'https://malicious.example.com')
+        .expect(403);
+      assert.equal(blockedCors.body.success, false);
+      assert.match(blockedCors.body.message, /CORS/i);
+
+      // Commit link creation + link update + comment deletion
+      const proj = await createTestProject({ name: 'Links & Comments' });
+      const issue = (
+        await request(app)
+          .post('/api/issues')
+          .send({ title: 'Exercise link updates and comment deletion', project: proj._id })
+          .expect(201)
+      ).body.data;
+
+      const commitRes = await request(app)
+        .post(`/api/issues/${issue._id}/links`)
+        .send({
+          type: 'commit',
+          url: 'https://github.com/vyshnavichaganti/devtrack/commit/abcdef1234567890',
+          title: 'Fix edge case',
+        })
+        .expect(201);
+      assert.equal(commitRes.body.data.reference, 'abcdef1');
+
+      const updatedLink = await request(app)
+        .put(`/api/issues/${issue._id}/links/${commitRes.body.data._id}`)
+        .send({ title: 'Fix edge case (verified)', status: 'merged' })
+        .expect(200);
+      assert.equal(updatedLink.body.data.title, 'Fix edge case (verified)');
+      assert.equal(updatedLink.body.data.status, 'merged');
+
+      const comment = (
+        await request(app)
+          .post(`/api/issues/${issue._id}/comments`)
+          .send({ author: 'Reviewer', message: 'Temporary investigation note.' })
+          .expect(201)
+      ).body.data;
+
+      await request(app)
+        .delete(`/api/issues/${issue._id}/comments/${comment._id}`)
+        .expect(200);
+      await request(app)
+        .delete(`/api/issues/${issue._id}/comments/${comment._id}`)
+        .expect(404);
+    });
+  });
 });

@@ -62,7 +62,9 @@ export function ProjectsPage({
                 <h2 className="project-title">{project.name}</h2>
                 <p className="project-date">Updated {formatDate(project.updatedAt)}</p>
               </div>
-              <span className="count-pill">{stats.total} issues</span>
+              <span className="count-pill">
+                {stats.total} {stats.total === 1 ? 'issue' : 'issues'}
+              </span>
             </div>
 
             <p className="project-description">

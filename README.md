@@ -94,6 +94,8 @@ devtrack/
 │   ├── README.md
 │   ├── vite.config.js                # Dev proxy: /api -> http://localhost:5000
 │   ├── public/                       # Static favicon and icon assets
+│   ├── test/
+│   │   └── clientUtils.test.js       # Node built-in ESM tests (dateFormat, SLA countdown, apiRequest wrapper)
 │   └── src/
 │       ├── api/                      # apiClient, healthApi, projectApi, issueApi, activityApi, sprintApi, triageApi, analyticsApi
 │       ├── assets/                   # Static SVG/PNG starter assets
@@ -121,6 +123,7 @@ devtrack/
         ├── integration/
         │   └── api.integration.test.js # Supertest HTTP integration tests against real MongoDB persistence
         ├── issueController.test.js   # Node built-in unit tests (cross-project sprint checks & search validation)
+        ├── securityMiddleware.test.js # Node built-in unit tests (security headers, 429 rate-limiter, skip bypass)
         ├── testIsolation.test.js     # Node built-in unit tests (dotenv guard, loopback URI guard, test error handling)
         └── triage.test.js            # Node built-in unit tests (DUPLICATE_SIMILARITY_THRESHOLD & matching consistency)
 ```
@@ -155,6 +158,15 @@ devtrack/
 | **Analytics** | `GET /api/analytics` (`?project=&sprint=&startDate=&endDate=`) |
 
 All error responses return `{ success: false, message, errors? }` and omit stack traces when `NODE_ENV !== 'development'`.
+
+---
+
+## Architecture & Engineering Design Decisions
+
+- **Atomic Issue Identifiers (`DEV-101`, `DEV-102`, ...)**: Uses a dedicated MongoDB `Counter` (`findOneAndUpdate` + `$inc`) paired with a sparse unique index on `Issue.issueKey` and `11000` retry handling (`server/services/issueKeyService.js`), eliminating race conditions under concurrent creation without changing `_id` routes.
+- **Single Source of Truth for SLA Aggregations**: `server/services/slaService.js` exports shared MongoDB expression builders (`buildDueAtMongoExpr`, `buildAtRiskThresholdMongoExpr`, `buildResolvedAtMongoExpr`) consumed by both `GET /api/issues?slaStatus=...` pre-pagination filtering and `GET /api/analytics` aggregation pipelines so operational filters and dashboard metrics stay consistent.
+- **Explainable, Deterministic Triage & Duplicate Matching**: `server/services/triageService.js` uses transparent regex weights across `7` dimensions (`scoreIssuePriority`) and normalized token Jaccard overlap (`DUPLICATE_SIMILARITY_THRESHOLD`) capped at the latest `200` issues, keeping latency deterministic and avoiding external LLM API keys or costs.
+- **Strict Test-Mode Database Isolation**: Under `NODE_ENV=test`, `server.js` and `scripts/migrateIssueKeys.js` skip loading `server/.env`, and `connectDB.assertSafeTestMongoUri()` rejects non-loopback hosts, `mongodb+srv://`, `mongodb.net`, backslashes, and credential-authority spoofing before `mongoose.connect()` executes.
 
 ---
 
@@ -235,31 +247,37 @@ Open `http://localhost:5173`.
 ### Reproducible Automated Test Suites (`node:test`)
 
 ```powershell
+# Backend unit & integration tests (47 total)
 cd D:\devtrack\server
+npm test                  # 47 tests across 20 suites
+npm run test:unit         # 33 unit & isolation tests across 9 suites
+npm run test:integration  # 14 HTTP integration tests across 11 suites (MongoMemoryServer)
 
-# Run all unit + integration tests (40 total)
-npm test
-
-# Run unit & isolation tests only (31 tests)
-npm run test:unit
-
-# Run real HTTP API integration tests via Supertest + MongoMemoryServer (9 tests)
-npm run test:integration
+# Frontend unit tests (5 total)
+cd D:\devtrack\client
+npm test                  # 5 unit tests across 2 suites
 ```
 
-- **Unit Tests (`npm run test:unit` — 8 suites, 31 tests, 31 passed, 0 failed):**
+- **Backend Unit Tests (`npm run test:unit` — 9 suites, 33 tests, 33 passed, 0 failed):**
   - `server/test/triage.test.js` (**3 suites, 15 tests**): Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`), invalid env fallback (`""`, non-numeric, `0`, negative, `> 1`), custom thresholds (`0.35`, `0.5`, `1`), `SIMILARITY_THRESHOLD` invariant (`0.2`), and consistent threshold filtering across `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage`.
   - `server/test/issueController.test.js` (**2 suites, 8 tests**): Cross-project sprint assignment integrity in `issueController.updateIssue` (blocking retained or omitted old sprints on project move, allowing destination-project sprints, unassigned/cleared moves, rejecting missing/completed sprints, preserving valid unchanged sprints) and `validateIssueQuery` search query length limits (`<= 200` chars).
   - `server/test/testIsolation.test.js` (**3 suites, 8 tests**): Verifies `dotenv` loading is skipped in `server.js` and `scripts/migrateIssueKeys.js` when `NODE_ENV=test`, `assertSafeTestMongoUri` blocks `mongodb+srv://`, `mongodb.net`, remote hosts, backslashes, and credential-authority spoofing while allowing loopback seeds, and `NODE_ENV=test` throws errors instead of exiting via `process.exit()`.
-- **HTTP Integration Tests (`npm run test:integration` — 7 suites, 9 tests, 9 passed, 0 failed):**
-  - `server/test/integration/api.integration.test.js` (**7 suites, 9 tests**): Exercises the real Express application (`server.js`) and real Mongoose persistence against an isolated in-memory MongoDB server across six domains:
-    - **A. Issue Management (`4` tests)**: Full CRUD, lookup by `_id` & `DEV-###`, search/pagination, `400`/`404` payload validation, server-side prevention of client `issueKey` spoofing, and 6-way concurrent `POST /api/issues` uniqueness via atomic `Counter`.
+  - `server/test/securityMiddleware.test.js` (**1 suite, 2 tests**): Verifies baseline HTTP security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, etc.) and `createRateLimiter` `429` throttling, `RateLimit-*` headers, and `skip()` bypass logic.
+- **Backend HTTP Integration Tests (`npm run test:integration` — 11 suites, 14 tests, 14 passed, 0 failed):**
+  - `server/test/integration/api.integration.test.js` (**11 suites, 14 tests**): Exercises the real Express application (`server.js`) and real Mongoose persistence against an isolated in-memory MongoDB server across ten domains:
+    - **A. Issue Management (`4` tests)**: Full CRUD, lookup by `_id` & `DEV-###`, search/pagination, `400`/`404` payload validation, server-side prevention of client `issueKey` spoofing, and 6-way concurrent `POST /api/issues` generating `DEV-101`–`DEV-106` verified in MongoDB.
     - **B. Resolution Tracking (`1` test)**: `resolvedAt` null on creation, populated and persisted on `done`, and cleared to `null` on reopen (`in-progress`).
     - **C. Bug Reports (`1` test)**: Structured bug report persistence, partial `environment` merges, and rejection of invalid/oversized/unknown-key/non-object payloads.
     - **D. GitHub Links (`1` test)**: Strict `https://github.com/...` validation, duplicate `409` rejection, `20`-link cap enforcement, and single-link deletion preserving remaining links.
-    - **E. Conflict Protection (`1` test)**: `409` project deletion guard when issues exist, cross-project sprint checks on `POST`/`PUT`, completed-sprint creation/completion/assignment restrictions (`400`/`409`), and clean deletion after dependencies are removed.
+    - **E. Conflict Protection (`1` test)**: Distinct `409` project deletion guards for linked issues vs. linked sprints, cross-project sprint checks on `POST`/`PUT`, completed-sprint restrictions (`400`/`409`), and clean deletion after dependencies are removed.
     - **F. Activity & Comments (`1` test)**: Automatic system audit entries, whitespace comment rejection (`400`), server-controlled `type: 'comment'` enforcement, and cascade `IssueActivity` cleanup on `DELETE /api/issues/:id`.
-- **Combined Reproducible Result:** **31 unit tests + 9 integration tests = 40 total tests across 15 suites (40 passed, 0 failed)**.
+    - **G. SLA Calculations & Filtering (`1` test)**: Policy deadlines (`24h`/`48h`/`120h`/`240h`), custom `dueDate` override & reset, native MongoDB `$expr` `?slaStatus=on-track|at-risk|breached|met` filtering, and invalid query rejection (`400`).
+    - **H. Sprint Lifecycle & Conflicts (`1` test)**: `planned -> active -> completed` workflow, `409` duplicate active sprint guard, `completed` reopen rejection (`400`), reversed dates (`400`), live `progress` metrics, move/delete `409` blocks with assigned issues, and unassign-then-delete.
+    - **I. Analytics, Smart Triage & Duplicates (`2` tests)**: Empty DB & multi-project/sprint/date-filtered `GET /api/analytics` cross-checked against MongoDB records (including same-day `YYYY-MM-DD` `endDate`), `POST /api/triage/analyze`, and `POST /api/issues/duplicates` (`excludeIssueId`, project scoping, `400`/`404`).
+    - **J. Health, Security, Links & Comments (`1` test)**: `GET /api/health`, `GET /api/health/ready`, security response headers, CORS allow/deny (`403`), commit link creation & `PUT` status updates, and `DELETE /api/issues/:id/comments/:commentId`.
+- **Frontend Unit Tests (`client/` `npm test` — 2 suites, 5 tests, 5 passed, 0 failed):**
+  - `client/test/clientUtils.test.js`: Verifies `dateFormat.js` (`formatDate`, `formatDateTime`, `toDateInputValue`, `toDateTimeLocalValue`, `formatSlaCountdown`), SLA/option constants alignment, and `apiClient.js` `apiRequest()` header merging, array validation formatting, and network error fallback.
+- **Combined Reproducible Result:** **33 backend unit + 14 backend integration + 5 frontend unit = 52 total automated tests (52 passed, 0 failed)**.
 
 ### Isolated MongoDB Test Architecture
 
@@ -271,25 +289,26 @@ All automated backend tests execute safely with **zero connection to MongoDB Atl
 ### GitHub Actions CI (`.github/workflows/ci.yml`)
 
 Automated CI triggers on pushes and pull requests to `main` and `assessment-quality-improvements` using **Node.js 22** (`>=20.0.0` compatible) with read-only permissions, no production secrets, no Atlas access, and no auto-deploy steps:
-- **Backend job (`server/`)**: `npm ci` -> JavaScript syntax check (`node --check`) -> `npm run test:unit` (`31` tests) -> `npm run test:integration` (`9` tests on `MongoMemoryServer`).
-- **Frontend job (`client/`)**: `npm ci` -> `npm run lint` (`oxlint`) -> `npm run build` (`vite build`).
+- **Backend job (`server/`)**: `npm ci` -> JavaScript syntax check (`node --check`) -> `npm run test:unit` (`33` tests) -> `npm run test:integration` (`14` tests on `MongoMemoryServer`).
+- **Frontend job (`client/`)**: `npm ci` -> `npm run lint` (`oxlint`) -> `npm test` (`5` tests) -> `npm run build` (`vite build`).
 
 ### Static & Production Build Checks
 ```powershell
-# Backend syntax check (recursively checks all 34 server .js files, excluding node_modules)
+# Backend syntax check (recursively checks all 35 server .js files, excluding node_modules)
 cd D:\devtrack\server
 Get-ChildItem -Recurse -Filter *.js |
   Where-Object { $_.FullName -notmatch '\\node_modules\\' } |
   ForEach-Object { node --check $_.FullName }
 
-# Frontend lint & production build (oxlint: 0 warnings, 0 errors; vite build passed)
+# Frontend lint, unit tests & production build (oxlint: 0 warnings, 0 errors; vite build passed)
 cd D:\devtrack\client
 npm run lint
+npm test
 npm run build
 ```
 
 ### Historical One-Off Integration & Regression Runs (Non-Reproducible From Committed Scripts)
-*(The integration runs below were executed during earlier phase milestones using temporary scripts that are **not committed** to this repository. They are recorded here as historical evidence only and are kept strictly separate from the `40` committed reproducible tests above.)*
+*(The integration runs below were executed during earlier phase milestones using temporary scripts that are **not committed** to this repository. They are recorded here as historical evidence only and are kept strictly separate from the `52` committed reproducible tests above.)*
 - **Local Docker MongoDB `8.3.18` (`devtrack_feature1_test`):** Historical one-off scripts recorded **98/98** passing checks across Features 1–4 and Phases 2, 5–9, plus **2/2** standalone synthetic key-migration idempotency checks.
 - **MongoDB Atlas Baseline (prior to Features 1–4):** Historical one-off scripts recorded **97/97** passing checks across Phases 2–9.
 
@@ -302,37 +321,48 @@ npm run build
 
 ## Code0 AI IDE — Practical Usage and Activities
 
-Code0 (Frigga Labs) was used as an AI-assisted code-exploration and verification assistant during repository analysis, SLA/triage logic review, and execution of the triage unit suite. All production code fixes, Stage 1 test-isolation safeguards (`server/config/db.js`, `server/scripts/migrateIssueKeys.js`, `server/test/testIsolation.test.js`), Stage 2 `Supertest` + `MongoMemoryServer` HTTP integration tests (`server/test/helpers/testDb.js`, `server/test/integration/api.integration.test.js`), controller regression tests (`server/test/issueController.test.js`), GitHub Actions CI (`.github/workflows/ci.yml`), and final `README.md` documentation updates were implemented and verified separately using **Antigravity**.
+Code0 (Frigga Labs) was used as an AI-assisted code-exploration and verification tool during repository analysis, SLA and triage/duplicate-detection investigation, and execution of the `triage.test.js` unit suite. It helped surface implementation details, threshold inconsistencies, and verification gaps, while all code fixes, test-isolation hardening, integration testing, CI setup, and final documentation updates were implemented separately using **Antigravity**.
 
 ### Activities Performed Using Code0
 
 **1. Project Architecture Exploration**
-- Inspected the workspace layout across `server/` (`config/`, `controllers/`, `middleware/`, `models/`, `routes/`, `scripts/`, `services/`) and `client/src/` (`api/`, `components/`, `pages/`, `utils/`).
-- Examined `server/package.json` (`engines >= 20.0.0`, Express/Mongoose dependencies), database connection and DNS setup (`server/config/db.js`, `server/config/dns.js`), Express route mounts (`server/server.js`), and controller-to-service layering.
-- Independently verified request flow and dependencies directly against `server/server.js`, `server/routes/*.js`, `server/controllers/*.js`, and `client/src/App.jsx`.
+- **Focus & files inspected:** Workspace organization across `server/` (`config/`, `controllers/`, `middleware/`, `models/`, `routes/`, `scripts/`, `services/`) and `client/src/` (`api/`, `components/`, `pages/`, `utils/`, `App.jsx`), along with `server/package.json` (`engines >= 20.0.0`), `server/server.js`, `server/config/db.js`, and `server/config/dns.js`.
+- **Details & insights surfaced:** Mapped the Express 5 request lifecycle—security headers, CORS origin allowlist, `express.json` payload bounds, fixed-window rate limiters (`apiLimiter`, `triageLimiter`), `/api/*` route mounts, controller orchestration, service separation, and Mongoose 9 ODM schemas.
+- **Areas flagged for further verification:** Database connection isolation boundaries under test execution, controller/middleware validation coverage, and end-to-end persistence behavior beyond static inspection.
 
 **2. SLA Management Logic Investigation**
-- Examined `server/services/slaService.js`, including priority response targets (`SLA_POLICY_HOURS`: `critical: 24h`, `high: 48h`, `medium: 120h`, `low: 240h`), `computeSlaFields()`, custom `dueDate` overrides, and `AT_RISK_RATIO` (`0.25`, capped at `24h`).
-- Investigated `evaluateSla()` classification across `on-track`, `at-risk`, `breached`, and `met` states (including resolution comparisons of `resolvedAt` vs. `slaDueAt` when `status === 'done'`) and native MongoDB filtering via `buildSlaMongoFilter()`.
-- Independently verified the configured SLA thresholds and deadline calculations against `server/services/slaService.js` and `server/controllers/issueController.js`.
+- **Focus & files inspected:** `server/services/slaService.js` and its integration in `server/controllers/issueController.js`.
+- **Details & insights surfaced:** Reviewed `SLA_POLICY_HOURS` (`critical: 24h`, `high: 48h`, `medium: 120h`, `low: 240h`), `computeSlaFields()`, custom `dueDate` deadline overrides, `AT_RISK_RATIO` (`0.25`, capped at `24h`), `evaluateSla()` classification across `on-track`, `at-risk`, `breached`, and `met` (evaluating `resolvedAt` against `slaDueAt` when `status === 'done'`), and native MongoDB `$expr` pre-pagination filtering via `buildSlaMongoFilter()`.
+- **Areas flagged for further verification:** Resolution timestamp handling on `done`/reopen transitions, fallback behavior when `resolvedAt` is absent, and verification of SLA calculations against persisted MongoDB records.
 
 **3. Smart Issue Triage and Duplicate Detection Review**
-- Explored `server/services/triageService.js` and its deterministic weighted rules (`TRIAGE_DIMENSIONS`), confidence calculation, supporting `reasons`, and `missingFactors`.
-- Reviewed Jaccard token similarity and duplicate-candidate scanning limits (`MAX_CANDIDATES = 200`, `MAX_SIMILAR_RESULTS = 5`, `MAX_DUPLICATE_LIMIT = 10`, `STOP_WORDS` normalization).
-- Identified that `findSimilarIssues()` still referenced hard-coded `SIMILARITY_THRESHOLD` (`0.2`) rather than `DUPLICATE_SIMILARITY_THRESHOLD` used by `findPossibleDuplicates()`. (The production fix unifying on `DUPLICATE_SIMILARITY_THRESHOLD` was implemented separately afterward.)
+- **Focus & files inspected:** `server/services/triageService.js` and duplicate-check call paths in `server/controllers/issueController.js`.
+- **Details & insights surfaced:** Examined deterministic rule-based priority scoring (`scoreIssuePriority()` across the seven weighted `TRIAGE_DIMENSIONS`, `0–100` score clamping, single-dimension `critical` cap, `confidence`, `reasons`, and `missingFactors`), along with normalized Jaccard token similarity (`STOP_WORDS`, `MAX_CANDIDATES = 200`, `MAX_SIMILAR_RESULTS = 5`, `MAX_DUPLICATE_LIMIT = 10`, `evaluateCandidateMatches()`).
+- **Inconsistency & gaps identified:** Surfaced that `findSimilarIssues()` still referenced hard-coded `SIMILARITY_THRESHOLD` (`0.2`) instead of the configurable `DUPLICATE_SIMILARITY_THRESHOLD` used by `findPossibleDuplicates()`, and identified missing automated test coverage for threshold boundaries and invalid environment fallbacks.
 
 **4. Test Execution and Verification (`server/test/triage.test.js`)**
-- Inspected `server/package.json` and `server/test/` to review `node:test` configuration and triage coverage.
-- Executed the triage unit test suite (`server/test/triage.test.js`) through the integrated terminal and observed **15 passing tests** across threshold configuration, invalid env fallback, and similarity-matching consistency (`3 suites, 15 tests, 0 failed`).
-- Independently verified the terminal output and assertions directly rather than treating AI summaries as proof of correctness.
+- **Focus & files inspected:** `server/package.json` (`node:test` configuration) and `server/test/triage.test.js`.
+- **Execution & results observed:** Executed the triage unit test suite via the integrated terminal and observed **15 passing tests across 3 suites (`0` failed)** covering default `0.2` behavior, invalid `DUPLICATE_SIMILARITY_THRESHOLD` fallback (`""`, non-numeric, `0`, negative, `> 1`), custom thresholds (`0.35`, `0.5`, `1.0`), `SIMILARITY_THRESHOLD` invariance, and threshold alignment across `findSimilarIssues()`, `findPossibleDuplicates()`, and `analyzeIssueTriage()`.
+- **Areas flagged for further verification:** Because `triage.test.js` runs against stubbed Mongoose access, cross-controller validation, Atlas-isolation guarantees, and real Express + MongoDB persistence still required separate automated suites.
+
+### How AI-Assisted Suggestions Were Independently Checked
+
+Code0 output was treated as advisory rather than authoritative. Every observation was checked directly before relying on it:
+- **Source-level verification:** Cross-checked cited file paths, exported functions, regex rules, SLA constants (`24h`/`48h`/`120h`/`240h`), and Jaccard candidate limits (`200` / `5` / `10`) directly against the repository source files.
+- **Direct terminal re-verification:** Re-ran test commands directly in the terminal and inspected exact suite counts, passing assertions, and exit codes rather than trusting summary claims.
+- **Test-integrity auditing:** Verified that `triage.test.js` exercised real production similarity and triage functions (stubbing only database reads) rather than mocking the behavior under test.
+- **Rejecting incomplete edits:** Discarded and restored an incomplete Code0 README editing attempt so existing documentation, screenshots, and deployment links remained intact.
+
+### Role Separation: Code0 vs. Antigravity
+
+| Tool | Scope of Contribution |
+|---|---|
+| **Code0 (Frigga Labs)** | Repository architecture exploration, SLA and triage/duplicate-detection inspection, identification of the `SIMILARITY_THRESHOLD` inconsistency and test gaps, and executing `server/test/triage.test.js` (`15/15` unit tests). |
+| **Antigravity** | Production fixes (`triageService.js` threshold alignment, shared SLA aggregation expressions, cross-project sprint integrity, query/date validation, `apiClient.js` header merge, responsive UI/sidebar polish), `issueController.test.js`, `securityMiddleware.test.js`, Stage 1 Atlas-isolation safeguards (`server/config/db.js`, `server/scripts/migrateIssueKeys.js`, `server/server.js`, `testIsolation.test.js`), Stage 2 `Supertest` + `MongoMemoryServer` HTTP integration tests (`helpers/testDb.js`, `integration/api.integration.test.js`), frontend unit tests (`client/test/clientUtils.test.js`), GitHub Actions CI (`.github/workflows/ci.yml`), and final `README.md` updates. |
 
 ### Observed Limitations & Unsuccessful Attempts
-- **Incomplete README Editing Attempt:** An earlier attempt to update `README.md` with Code0 produced an incomplete edit and was discarded/restored so existing project documentation, screenshots, and deployment links remained intact.
-- **Scope Boundary:** Code0 did **not** author or implement Stage 1 test-isolation safeguards, Stage 2 HTTP integration tests (`Supertest` + `MongoMemoryServer`), `issueController.test.js`, production fixes, or GitHub Actions CI (`.github/workflows/ci.yml`); those were implemented and verified separately using **Antigravity**.
-
-### Independent Verification
-
-Code0 served strictly as an exploration and verification assistant, not as the final authority. Every observation and test result was verified directly against source files and terminal runs, while all implementation, test-isolation hardening, integration testing, CI setup, and final README updates were completed and verified using **Antigravity**.
+- **Incomplete README Editing Attempt:** An earlier attempt to update `README.md` using Code0 produced an incomplete edit and was discarded/restored to preserve screenshots, deployment URLs, and existing documentation.
+- **Scope Boundary:** Code0 did **not** implement Stage 1 test-isolation safeguards, Stage 2 HTTP integration tests, controller regression tests, production bug fixes, or `.github/workflows/ci.yml`.
 
 ---
 
@@ -340,12 +370,12 @@ Code0 served strictly as an exploration and verification assistant, not as the f
 
 | Frigga Cloud Requirement | Repository Implementation & Documentation | Current Verification / Status |
 |---|---|---|
-| Functional MERN application | React 19 + Vite (`client/`), Express 5 + Node.js (`server/`), Mongoose 9 / MongoDB | `npm run build` (`47` modules) and `node --check` (`34` files) pass locally and in GitHub Actions CI. |
-| Practical engineering workflows | Projects, Issues (`DEV-###` keys), Bug Reports, Duplicate Detection, Timeline & Comments, SLA, Sprints, Smart Triage, Analytics, GitHub Links | Core API workflows verified via `9` HTTP integration tests (`Supertest` + `MongoMemoryServer`) and `31` unit tests; interactive/responsive UI flows require manual browser verification. |
-| Code quality & maintainable architecture | Separate `routes/`, `controllers/`, `services/`, `middleware/`, `models/`; modular `client/src/api/`, `components/`, `pages/`, `utils/` | `oxlint` passes with `0` warnings / `0` errors; `npm test` (`40/40`: `31` unit + `9` integration) passes. |
-| API & database integration | REST endpoints under `/api/*`, Mongoose schemas/indexes, MongoDB `$facet` / `$lookup` analytics, atomic `Counter` allocation | Verified via `9` HTTP integration tests against isolated `MongoMemoryServer` plus prior local Docker validation; backend hosted on Render with MongoDB Atlas. |
+| Functional MERN application | React 19 + Vite (`client/`), Express 5 + Node.js (`server/`), Mongoose 9 / MongoDB | `npm run build` (`47` modules) and `node --check` (`35` files) pass locally and in CI config. |
+| Practical engineering workflows | Projects, Issues (`DEV-###` keys), Bug Reports, Duplicate Detection, Timeline & Comments, SLA, Sprints, Smart Triage, Analytics, GitHub Links | All core API workflows verified via `14` HTTP integration tests (`Supertest` + `MongoMemoryServer`) and `33` unit tests; interactive/responsive UI flows verified statically (`5` unit tests + `oxlint` + `vite build`). |
+| Code quality & maintainable architecture | Separate `routes/`, `controllers/`, `services/`, `middleware/`, `models/`; modular `client/src/api/`, `components/`, `pages/`, `utils/` | `oxlint` (`34` files) passes with `0` warnings / `0` errors; `52/52` automated tests (`33` backend unit + `14` backend integration + `5` frontend unit) pass. |
+| API & database integration | REST endpoints under `/api/*`, Mongoose schemas/indexes, MongoDB `$facet` / `$lookup` analytics, atomic `Counter` allocation | Verified via `14` HTTP integration tests against isolated `MongoMemoryServer` plus prior local Docker validation; backend hosted on Render with MongoDB Atlas. |
 | Validation & error handling | `validationMiddleware.js`, `errorMiddleware.js`, `400`/`404`/`409` JSON error schema without production stack leaks | Verified in unit tests (`issueController.test.js`) and HTTP integration tests (`api.integration.test.js`). |
-| Testing & bug fixing | Reproducible `node:test` unit suites (`triage.test.js`, `issueController.test.js`, `testIsolation.test.js`), isolated HTTP integration suite (`api.integration.test.js`), GitHub Actions CI (`.github/workflows/ci.yml`), threshold/sprint/search/UI fixes | `40/40` automated backend tests pass (`31` unit + `9` integration); browser smoke QA still needed for interactive UI fixes. |
+| Testing & bug fixing | Reproducible `node:test` unit suites (`triage.test.js`, `issueController.test.js`, `testIsolation.test.js`, `securityMiddleware.test.js`), isolated HTTP integration suite (`api.integration.test.js`), frontend unit suite (`clientUtils.test.js`), GitHub Actions CI (`.github/workflows/ci.yml`), shared SLA expressions, `apiClient.js` header fix, and UI/accessibility fixes | `52/52` automated tests pass (`47` backend + `5` frontend); browser E2E automation remained blocked (`DevToolsActivePort` unavailable). |
 | Documentation & Known Limitations | Comprehensive root `README.md`, `client/README.md`, `.env.example` templates, `7` desktop screenshots, transparent limitations | Complete with live demo and backend API links. |
 | Mandatory Code0 usage (`3–5` activities) | Documented Code0 practical usage log (`4` activities + limitations) above | Documented honestly with Antigravity work separated and zero fabricated prompts/commits. |
 | Public GitHub & Demonstration link | Public repo: [vyshnavichaganti/devtrack](https://github.com/vyshnavichaganti/devtrack) | Live frontend: [client-pi-three-75.vercel.app](https://client-pi-three-75.vercel.app/) · Backend API: [devtrack-api-625p.onrender.com](https://devtrack-api-625p.onrender.com) |
