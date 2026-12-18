@@ -19,6 +19,47 @@ DevTrack Pro is a full-stack MERN engineering issue tracker and operations works
 
 ---
 
+## Application Screenshots
+
+Manual desktop screenshots captured from the live local DevTrack workspace (`DevTrack Platform`, `DEV-213`–`DEV-217`):
+
+### 1. Engineering Dashboard
+![DevTrack Pro Engineering Dashboard](docs/screenshots/01-dashboard.png)
+
+Real-time operational overview displaying KPI cards (`Total Projects`, `Open Issues`, `Avg Resolution Time`, `SLA At Risk`, `SLA Breached`, `SLA Compliance`), `SLA & Critical Risk Watch` highlighting `DEV-215`, `Priority Overview`, `Projects Overview`, and `Recent Issues`.
+
+### 2. Projects
+![DevTrack Pro Projects View](docs/screenshots/02-projects.png)
+
+Repository/project card view showing `DevTrack Platform` (`5 issues`, `4 active`, `1 completed`) with `View`, `Edit`, and `Delete` controls alongside the sidebar `System Health` indicator (`API Online · DB connected`).
+
+### 3. Sprints
+![DevTrack Pro Sprints View](docs/screenshots/03-sprints.png)
+
+Sprint management view with project and status filters, `+ New Sprint` action, and the clean empty state (`No sprints found` / `+ Create Sprint`) prior to sprint creation.
+
+### 4. Issues
+![DevTrack Pro Issues Table](docs/screenshots/04-issues.png)
+
+Paginated issue workspace (`Showing 5 of 5 issues`) supporting search by `DEV-###` key or title, project/sprint/status/priority/SLA filters, inline status updates, SLA countdown badges, and row actions.
+
+### 5. Issue Details Drawer
+![DevTrack Pro Issue Details Drawer](docs/screenshots/05-issue-details.png)
+
+Slide-over detail drawer for `DEV-217` (*Duplicate notifications received*) showing status/priority controls, `Policy SLA (48h)` metadata, `Bug Report Details`, `Development Links (0)` (`+ Add Link`), chronological `Activity Timeline & Comments (1)`, and the comment composer.
+
+### 6. Kanban Board
+![DevTrack Pro Kanban Board](docs/screenshots/06-kanban-board.png)
+
+Three-column stage board (`Todo: 2`, `In Progress: 2`, `Done: 1`) with `DEV-###` chips, priority and SLA badges (`On Track` countdowns and `Met`), and per-card status selectors.
+
+### 7. Engineering Analytics
+![DevTrack Pro Engineering Analytics](docs/screenshots/07-analytics.png)
+
+MongoDB aggregation analytics view with Project/Sprint/Date filters, 5 KPI summary cards, `Priority Distribution`, `Status & SLA Health`, `Resolution Time by Priority`, `Assignee Workload`, daily SVG `Creation vs Completion Trend`, and `Sprint Progress`.
+
+---
+
 ## Technology Stack
 
 - **Frontend**: React `^19.3.1`, Vite `^8.4.3`, Native `fetch`, Modular CSS, Oxlint `^1.97.0`
@@ -216,7 +257,7 @@ Executed sequentially against the **isolated local Docker MongoDB `8.3.18`** dat
 
 ### Browser QA Status
 - **Automated Chrome Browser QA is currently blocked (`Not Executed`)** because Chrome remote debugging (`DevToolsActivePort`) was unavailable in this environment (`ENOENT ... DevToolsActivePort`).
-- End-to-end UI workflows, stacked drawer/modal focus (`Escape`), and responsive layouts (`1440px`, `768px`, `390px`) should be visually verified manually in a browser. No UI screenshots are attached because none have been captured yet.
+- End-to-end UI workflows, stacked drawer/modal focus (`Escape`), and responsive layouts (`1440px`, `768px`, `390px`) require manual browser verification; desktop screenshots of the seven main views are included in [Application Screenshots](#application-screenshots).
 
 ---
 
