@@ -175,12 +175,11 @@ Open `http://localhost:5173`.
 cd D:\devtrack\server
 npm test
 ```
-- **Coverage (`server/test/triage.test.js`):** Exercises `findSimilarIssues`, `analyzeIssueTriage`, and `findPossibleDuplicates` with stubbed `Issue.find` queries (zero database/network dependency):
-  - Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`) and invalid env fallback (`""`, `"0"`, negative, `> 1`, `NaN`, `Infinity` -> `0.2`)
-  - Custom valid threshold (`0.35`, `1`) applied consistently across both Smart Triage similarity and Duplicate Detection
-  - Boundary matching below, equal to, and above threshold (`0.17` vs `0.20` vs `0.50`, and `0.33` vs `0.35` vs `0.44`)
-  - Empty/short query short-circuiting, candidate limit (`200`), preview truncation, and `project`/`excludeIssueId` query scoping
-- **Latest Result:** **4 suites, 7 tests, 7 passed, 0 failed** (`npm test`).
+- **Coverage (`server/test/triage.test.js`):** Exercises `DUPLICATE_SIMILARITY_THRESHOLD`, `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage` with stubbed `Issue.find` queries (zero database/network dependency):
+  - Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`) and invalid env fallback (unset, `""`, non-numeric, `0`, negative, `> 1` -> `0.2`)
+  - Custom valid thresholds (`0.35`, `0.5`, `1`) while `SIMILARITY_THRESHOLD` remains `0.2`
+  - Consistent `0.35` threshold filtering and `0.2` invalid-env fallback across `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage`
+- **Latest Result:** **3 suites, 15 tests, 15 passed, 0 failed** (`npm test`).
 
 ### Static & Build Commands
 ```powershell
