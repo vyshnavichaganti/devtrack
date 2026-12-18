@@ -393,8 +393,12 @@ const validateIssueQuery = (req, res, next) => {
     errors.push('Sprint filter must be a valid MongoDB ObjectId or "unassigned"');
   }
 
-  if (search !== undefined && typeof search !== 'string') {
-    errors.push('Search query must be a string');
+  if (search !== undefined) {
+    if (typeof search !== 'string') {
+      errors.push('Search query must be a string');
+    } else if (search.trim().length > 200) {
+      errors.push('Search query cannot exceed 200 characters');
+    }
   }
 
   if (page !== undefined && page !== '') {

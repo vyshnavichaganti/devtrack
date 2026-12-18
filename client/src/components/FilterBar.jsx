@@ -1,8 +1,11 @@
+import { useEffect, useRef, useState } from 'react';
 import {
   ISSUE_PRIORITIES,
   ISSUE_STATUSES,
   SLA_STATUSES,
 } from '../constants/issueOptions';
+
+const SEARCH_DEBOUNCE_MS = 300;
 
 export function FilterBar({
   filters,
@@ -14,8 +17,35 @@ export function FilterBar({
   showSlaFilter = false,
   showSprintFilter = false,
 }) {
+  const [searchInput, setSearchInput] = useState(filters.search);
+  const lastPropSearchRef = useRef(filters.search);
+  const onChangeRef = useRef(onChange);
+
+  useEffect(() => {
+    onChangeRef.current = onChange;
+  }, [onChange]);
+
+  useEffect(() => {
+    if (filters.search !== lastPropSearchRef.current) {
+      lastPropSearchRef.current = filters.search;
+      setSearchInput(filters.search);
+    }
+  }, [filters.search]);
+
+  useEffect(() => {
+    if (searchInput === filters.search) return undefined;
+
+    const timer = window.setTimeout(() => {
+      lastPropSearchRef.current = searchInput;
+      onChangeRef.current('search', searchInput);
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [searchInput, filters.search]);
+
   const hasActiveFilters = Boolean(
-    filters.search ||
+    searchInput ||
+      filters.search ||
       filters.project ||
       (showSprintFilter && filters.sprint) ||
       (showStatusFilter && filters.status) ||
@@ -34,8 +64,15 @@ export function FilterBar({
           type="search"
           className="input"
           placeholder="Search by ID (DEV-101) or title..."
-          value={filters.search}
-          onChange={(e) => onChange('search', e.target.value)}
+          value={searchInput}
+          maxLength={200}
+          onChange={(e) => setSearchInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && searchInput !== filters.search) {
+              lastPropSearchRef.current = searchInput;
+              onChange('search', searchInput);
+            }
+          }}
         />
       </div>
 
@@ -142,7 +179,15 @@ export function FilterBar({
       )}
 
       {hasActiveFilters && (
-        <button type="button" className="btn btn-ghost" onClick={onReset}>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() => {
+            lastPropSearchRef.current = '';
+            setSearchInput('');
+            onReset();
+          }}
+        >
           Reset
         </button>
       )}

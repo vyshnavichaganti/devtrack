@@ -6,11 +6,18 @@ export function ConfirmDialog({
   message,
   confirmLabel = 'Delete',
   isSubmitting = false,
+  elevated = false,
   onConfirm,
   onCancel,
 }) {
   return (
-    <Modal isOpen={isOpen} title={title} onClose={onCancel} size="sm">
+    <Modal
+      isOpen={isOpen}
+      title={title}
+      onClose={onCancel}
+      size="sm"
+      elevated={elevated}
+    >
       <p className="confirm-message">{message}</p>
       <div className="modal-actions">
         <button

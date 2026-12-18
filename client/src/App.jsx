@@ -113,6 +113,9 @@ function App() {
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const overviewSeqRef = useRef(0);
+  const pagedSeqRef = useRef(0);
+  const kanbanSeqRef = useRef(0);
   const [updatingIssueId, setUpdatingIssueId] = useState(null);
   const [notice, setNotice] = useState(null);
 
@@ -144,6 +147,7 @@ function App() {
   }, []);
 
   const loadOverview = useCallback(async () => {
+    const reqId = ++overviewSeqRef.current;
     setOverviewLoading(true);
     setOverviewError(null);
     try {
@@ -153,6 +157,7 @@ function App() {
         getIssues({ limit: 100 }),
         getAnalytics(),
       ]);
+      if (reqId !== overviewSeqRef.current) return;
       setProjects(projectsRes.data || []);
       setSprints(sprintsRes.data || []);
       setAllIssues(issuesRes.data || []);
@@ -164,17 +169,22 @@ function App() {
           0
       );
     } catch (err) {
+      if (reqId !== overviewSeqRef.current) return;
       setOverviewError(err.message);
     } finally {
-      setOverviewLoading(false);
+      if (reqId === overviewSeqRef.current) {
+        setOverviewLoading(false);
+      }
     }
   }, []);
 
   const loadPagedIssues = useCallback(async () => {
+    const reqId = ++pagedSeqRef.current;
     setIssuesLoading(true);
     setIssuesError(null);
     try {
       const res = await getIssues(issueFilters);
+      if (reqId !== pagedSeqRef.current) return;
       const list = res.data || [];
       if (
         list.length === 0 &&
@@ -190,22 +200,30 @@ function App() {
         setPagination(res.pagination);
       }
     } catch (err) {
+      if (reqId !== pagedSeqRef.current) return;
       setIssuesError(err.message);
     } finally {
-      setIssuesLoading(false);
+      if (reqId === pagedSeqRef.current) {
+        setIssuesLoading(false);
+      }
     }
   }, [issueFilters]);
 
   const loadKanbanIssues = useCallback(async () => {
+    const reqId = ++kanbanSeqRef.current;
     setKanbanLoading(true);
     setKanbanError(null);
     try {
       const res = await getIssues({ ...kanbanFilters, limit: 100 });
+      if (reqId !== kanbanSeqRef.current) return;
       setKanbanIssues(res.data || []);
     } catch (err) {
+      if (reqId !== kanbanSeqRef.current) return;
       setKanbanError(err.message);
     } finally {
-      setKanbanLoading(false);
+      if (reqId === kanbanSeqRef.current) {
+        setKanbanLoading(false);
+      }
     }
   }, [kanbanFilters]);
 
@@ -225,6 +243,7 @@ function App() {
 
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++overviewSeqRef.current;
     Promise.all([
       getProjects(),
       getSprints(),
@@ -232,7 +251,7 @@ function App() {
       getAnalytics(),
     ])
       .then(([projectsRes, sprintsRes, issuesRes, analyticsRes]) => {
-        if (cancelled) return;
+        if (cancelled || reqId !== overviewSeqRef.current) return;
         setProjects(projectsRes.data || []);
         setSprints(sprintsRes.data || []);
         setAllIssues(issuesRes.data || []);
@@ -246,21 +265,27 @@ function App() {
         setOverviewError(null);
       })
       .catch((err) => {
-        if (!cancelled) setOverviewError(err.message);
+        if (!cancelled && reqId === overviewSeqRef.current) {
+          setOverviewError(err.message);
+        }
       })
       .finally(() => {
-        if (!cancelled) setOverviewLoading(false);
+        if (!cancelled && reqId === overviewSeqRef.current) {
+          setOverviewLoading(false);
+        }
       });
     return () => {
       cancelled = true;
+      overviewSeqRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++pagedSeqRef.current;
     getIssues(issueFilters)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || reqId !== pagedSeqRef.current) return;
         const list = res.data || [];
         if (
           list.length === 0 &&
@@ -278,32 +303,43 @@ function App() {
         setIssuesError(null);
       })
       .catch((err) => {
-        if (!cancelled) setIssuesError(err.message);
+        if (!cancelled && reqId === pagedSeqRef.current) {
+          setIssuesError(err.message);
+        }
       })
       .finally(() => {
-        if (!cancelled) setIssuesLoading(false);
+        if (!cancelled && reqId === pagedSeqRef.current) {
+          setIssuesLoading(false);
+        }
       });
     return () => {
       cancelled = true;
+      pagedSeqRef.current += 1;
     };
   }, [issueFilters]);
 
   useEffect(() => {
     let cancelled = false;
+    const reqId = ++kanbanSeqRef.current;
     getIssues({ ...kanbanFilters, limit: 100 })
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || reqId !== kanbanSeqRef.current) return;
         setKanbanIssues(res.data || []);
         setKanbanError(null);
       })
       .catch((err) => {
-        if (!cancelled) setKanbanError(err.message);
+        if (!cancelled && reqId === kanbanSeqRef.current) {
+          setKanbanError(err.message);
+        }
       })
       .finally(() => {
-        if (!cancelled) setKanbanLoading(false);
+        if (!cancelled && reqId === kanbanSeqRef.current) {
+          setKanbanLoading(false);
+        }
       });
     return () => {
       cancelled = true;
+      kanbanSeqRef.current += 1;
     };
   }, [kanbanFilters]);
 
@@ -452,6 +488,7 @@ function App() {
         showNotice('success', `Deleted issue "${item.title}".`);
         if (selectedIssue?._id === item._id) {
           setSelectedIssue(null);
+          setDrawerElevated(false);
         }
       }
       setConfirmDelete({ isOpen: false, type: null, item: null });
@@ -717,7 +754,7 @@ function App() {
           projects={projects}
           sprints={sprints}
           isSubmitting={isSubmitting}
-          disableEscape={Boolean(selectedIssue && drawerElevated)}
+          disableEscape={confirmDelete.isOpen || Boolean(selectedIssue && drawerElevated)}
           onClose={() =>
             setIssueModal({
               isOpen: false,
@@ -748,6 +785,7 @@ function App() {
               : `Are you sure you want to permanently delete "${confirmDelete.item?.title}"?`
         }
         isSubmitting={isSubmitting}
+        elevated={Boolean(selectedIssue)}
         onCancel={() =>
           setConfirmDelete({ isOpen: false, type: null, item: null })
         }
@@ -761,6 +799,7 @@ function App() {
           refreshToken={activityRefreshToken}
           updatingIssueId={updatingIssueId}
           elevated={drawerElevated}
+          disableEscape={confirmDelete.isOpen}
           onClose={() => {
             setSelectedIssue(null);
             setDrawerElevated(false);

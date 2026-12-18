@@ -7,6 +7,7 @@ export function Modal({
   children,
   size = 'md',
   disableEscape = false,
+  elevated = false,
 }) {
   useEffect(() => {
     if (!isOpen || disableEscape) return undefined;
@@ -25,7 +26,7 @@ export function Modal({
 
   return (
     <div
-      className="modal-backdrop"
+      className={elevated ? 'modal-backdrop modal-backdrop-elevated' : 'modal-backdrop'}
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"

@@ -472,11 +472,11 @@ const updateIssue = async (req, res, next) => {
 
     const updates = pickIssueFields(req.body);
     const targetProjectId = updates.project ?? existingIssue.project;
-
-    if (
+    const projectChanged =
       updates.project !== undefined &&
-      String(updates.project) !== String(existingIssue.project)
-    ) {
+      String(updates.project) !== String(existingIssue.project);
+
+    if (projectChanged) {
       const projectExists = await Project.exists({ _id: updates.project });
       if (!projectExists) {
         return next(createHttpError('Referenced project not found', 404));
@@ -491,20 +491,27 @@ const updateIssue = async (req, res, next) => {
       }
     }
 
-    const prevSprintId = existingIssue.sprint ? String(existingIssue.sprint._id) : null;
+    const prevSprintId = existingIssue.sprint?._id
+      ? String(existingIssue.sprint._id)
+      : existingIssue.sprint
+        ? String(existingIssue.sprint)
+        : null;
     const prevSprintName = existingIssue.sprint ? existingIssue.sprint.name : null;
     let nextSprintName = prevSprintName;
 
     if (updates.sprint !== undefined) {
       updates.sprint = normalizeSprint(updates.sprint);
-      if (updates.sprint !== prevSprintId) {
-        if (updates.sprint) {
-          const sprintDoc = await validateSprintAssignment(updates.sprint, targetProjectId);
-          nextSprintName = sprintDoc.name;
-        } else {
-          nextSprintName = null;
-        }
-      }
+    }
+
+    const targetSprintId =
+      updates.sprint !== undefined ? updates.sprint : prevSprintId;
+    const sprintChanged = targetSprintId !== prevSprintId;
+
+    if (targetSprintId && (sprintChanged || projectChanged)) {
+      const sprintDoc = await validateSprintAssignment(targetSprintId, targetProjectId);
+      nextSprintName = sprintDoc.name;
+    } else if (updates.sprint !== undefined && !targetSprintId) {
+      nextSprintName = null;
     }
 
     const prevSnapshot = {

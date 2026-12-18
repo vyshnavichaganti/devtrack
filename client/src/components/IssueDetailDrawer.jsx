@@ -128,6 +128,7 @@ export function IssueDetailDrawer({
   refreshToken,
   updatingIssueId,
   elevated = false,
+  disableEscape = false,
   onClose,
   onStatusChange,
   onEditIssue,
@@ -198,7 +199,7 @@ export function IssueDetailDrawer({
   }, [issueId, refreshToken]);
 
   useEffect(() => {
-    if (!issue) return undefined;
+    if (!issue || disableEscape) return undefined;
     const handleKeyDown = (event) => {
       if (event.key === 'Escape') {
         onClose();
@@ -206,7 +207,7 @@ export function IssueDetailDrawer({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [issue, onClose]);
+  }, [issue, disableEscape, onClose]);
 
   if (!issue) return null;
 

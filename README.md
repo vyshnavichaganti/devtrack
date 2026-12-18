@@ -2,6 +2,10 @@
 
 DevTrack Pro is a full-stack MERN engineering issue tracker and operations workspace designed to manage projects, sprints, issues, structured bug reports, SLA deadlines, activity timelines, deterministic issue triage, duplicate detection, engineering analytics, and manual GitHub link references.
 
+- **Live Frontend Demo (Vercel):** [https://client-pi-three-75.vercel.app/](https://client-pi-three-75.vercel.app/)
+- **Production Backend API (Render):** [https://devtrack-api-625p.onrender.com](https://devtrack-api-625p.onrender.com) (`GET /api/health/ready`)
+- **Database:** MongoDB Atlas
+
 ---
 
 ## Features
@@ -21,7 +25,7 @@ DevTrack Pro is a full-stack MERN engineering issue tracker and operations works
 
 ## Application Screenshots
 
-Manual desktop screenshots captured from the live local DevTrack workspace (`DevTrack Platform`, `DEV-213`–`DEV-217`):
+Manual desktop UI screenshots captured manually in a local browser from the running local workspace (`DevTrack Platform`, `DEV-213`–`DEV-217`). These show desktop visual state and are **not** automated E2E browser test evidence:
 
 ### 1. Engineering Dashboard
 ![DevTrack Pro Engineering Dashboard](docs/screenshots/01-dashboard.png)
@@ -74,21 +78,26 @@ MongoDB aggregation analytics view with Project/Sprint/Date filters, 5 KPI summa
 devtrack/
 ├── .gitignore                        # Excludes .env*, node_modules, dist, logs, .sf/
 ├── README.md
+├── docs/
+│   └── screenshots/                  # 7 manual desktop UI screenshots (01-dashboard.png .. 07-analytics.png)
 ├── client/                           # React + Vite SPA
 │   ├── .env.example                  # Optional VITE_API_BASE_URL example
+│   ├── .oxlintrc.json                # Oxlint configuration
 │   ├── index.html
 │   ├── package.json
 │   ├── README.md
 │   ├── vite.config.js                # Dev proxy: /api -> http://localhost:5000
+│   ├── public/                       # Static favicon and icon assets
 │   └── src/
 │       ├── api/                      # apiClient, healthApi, projectApi, issueApi, activityApi, sprintApi, triageApi, analyticsApi
-│       ├── components/               # Sidebar, TopBar, FilterBar, Modal, IssueFormModal, IssueDetailDrawer, TriagePanel, SlaBadge, etc.
+│       ├── assets/                   # Static SVG/PNG starter assets
+│       ├── components/               # Sidebar, TopBar, FilterBar, Modal, ConfirmDialog, IssueFormModal, IssueDetailDrawer, TriagePanel, SlaBadge, StatusBadge, ProjectFormModal, ProjectDetailModal, SprintFormModal, Toast
 │       ├── constants/                # Shared issue/sprint/SLA option constants
 │       ├── pages/                    # DashboardPage, ProjectsPage, SprintsPage, IssuesPage, KanbanPage, AnalyticsPage
 │       └── utils/                    # Date & SLA countdown formatters
 └── server/                           # Express + Mongoose REST API
     ├── .env.example                  # Backend env template (no real credentials)
-    ├── package.json
+    ├── package.json                  # Node >=20.0.0 engine, npm start / dev / test
     ├── server.js                     # Express app, CORS allowlist, security headers, rate limiters, route mounts
     ├── config/
     │   ├── db.js                     # Mongoose connection with IPv4 socket preference
@@ -101,7 +110,8 @@ devtrack/
     │   └── migrateIssueKeys.js       # Non-destructive, idempotent DEV-1xx backfill script
     ├── services/                     # issueKeyService, githubLinkService, slaService, triageService
     └── test/
-        └── triage.test.js            # Node built-in unit tests (node:test) for similarity thresholds
+        ├── issueController.test.js   # Node built-in regression tests (cross-project sprint checks & search validation)
+        └── triage.test.js            # Node built-in unit tests (DUPLICATE_SIMILARITY_THRESHOLD & matching consistency)
 ```
 
 ---
@@ -211,20 +221,19 @@ Open `http://localhost:5173`.
 
 ## Testing & Verification Status
 
-### Unit Tests (Node.js Built-In Test Runner)
+### Committed Reproducible Automated Tests (`node:test`)
 ```powershell
 cd D:\devtrack\server
 npm test
 ```
-- **Coverage (`server/test/triage.test.js`):** Exercises `DUPLICATE_SIMILARITY_THRESHOLD`, `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage` with stubbed `Issue.find` queries (zero database/network dependency):
-  - Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`) and invalid env fallback (unset, `""`, non-numeric, `0`, negative, `> 1` -> `0.2`)
-  - Custom valid thresholds (`0.35`, `0.5`, `1`) while `SIMILARITY_THRESHOLD` remains `0.2`
-  - Consistent `0.35` threshold filtering and `0.2` invalid-env fallback across `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage`
-- **Latest Result:** **3 suites, 15 tests, 15 passed, 0 failed** (`npm test`).
+- **Current Committed Coverage (`server/test/`):** Exercises production service/controller/middleware modules with stubbed Mongoose model calls (zero external database or network dependency):
+  - `server/test/triage.test.js` (**3 suites, 15 tests**): Default `DUPLICATE_SIMILARITY_THRESHOLD` (`0.2`), invalid env fallback (`""`, non-numeric, `0`, negative, `> 1`), custom thresholds (`0.35`, `0.5`, `1`), `SIMILARITY_THRESHOLD` invariant (`0.2`), and consistent threshold filtering across `findSimilarIssues`, `findPossibleDuplicates`, and `analyzeIssueTriage`.
+  - `server/test/issueController.test.js` (**2 suites, 8 tests**): Cross-project sprint assignment integrity in `issueController.updateIssue` (blocking retained or omitted old sprints on project move, allowing destination-project sprints, unassigned/cleared moves, rejecting missing/completed sprints, preserving valid unchanged sprints) and `validateIssueQuery` search query length limits (`<= 200` chars).
+- **Latest Reproducible Result:** **5 test suites, 23 tests, 23 passed, 0 failed** (`npm test`).
 
-### Static & Build Commands
+### Static & Production Build Checks
 ```powershell
-# Backend syntax check (recursively checks all 30 server .js files, excluding node_modules)
+# Backend syntax check (recursively checks all 31 server .js files, excluding node_modules)
 cd D:\devtrack\server
 Get-ChildItem -Recurse -Filter *.js |
   Where-Object { $_.FullName -notmatch '\\node_modules\\' } |
@@ -236,43 +245,76 @@ npm run lint
 npm run build
 ```
 
-### Verified Automated API, Concurrency & Regression Results
-Executed sequentially against the **isolated local Docker MongoDB `8.3.18`** database (`devtrack_feature1_test`):
+### Historical One-Off Integration & Regression Runs (Non-Reproducible From Committed Scripts)
+*(The integration runs below were executed during earlier phase milestones using temporary scripts that are **not committed** to this repository. They are recorded here as historical evidence only and are kept strictly separate from the `23` committed reproducible tests above.)*
+- **Local Docker MongoDB `8.3.18` (`devtrack_feature1_test`):** Historical one-off scripts recorded **98/98** passing checks across Features 1–4 and Phases 2, 5–9, plus **2/2** standalone synthetic key-migration idempotency checks.
+- **MongoDB Atlas Baseline (prior to Features 1–4):** Historical one-off scripts recorded **97/97** passing checks across Phases 2–9.
 
-| Suite | Scope | Passed | Failed |
-|---|---|---:|---:|
-| Feature 1 | Unique `DEV-101` keys, offline validation, 6-way concurrency & API | 8 | 0 |
-| Feature 2 | Structured Bug Reports schema, partial merge, validation | 10 | 0 |
-| Feature 3 | Duplicate Detection (`POST /api/issues/duplicates`) & limits | 10 | 0 |
-| Feature 4 | GitHub PR/Commit Links CRUD, strict HTTPS/host validation, 20-link cap | 13 | 0 |
-| Phase 9 | Analytics aggregation pipelines & filters | 5 | 0 |
-| Phase 8 | Rule-based Smart Triage & similar issue detection | 7 | 0 |
-| Phase 7 | Sprint management, progress & completion rules | 7 | 0 |
-| Phase 6 | SLA deadlines & native MongoDB `$expr` filtering | 7 | 0 |
-| Phase 5 | Issue activity timeline, comments & `resolvedAt` | 9 | 0 |
-| Phase 2 | Core Project/Issue CRUD & persistence across server restart | 22 | 0 |
-| **Total** | **Combined automated local suite** | **98** | **0** |
-
-*(Feature 1 standalone local migration + idempotency verification also passed `2/2` on synthetic legacy records prior to the combined runs. Earlier baseline QA against MongoDB Atlas passed `97/97` across Phases 2–9 prior to Features 1–4.)*
-
-### Browser QA Status
-- **Automated Chrome Browser QA is currently blocked (`Not Executed`)** because Chrome remote debugging (`DevToolsActivePort`) was unavailable in this environment (`ENOENT ... DevToolsActivePort`).
-- End-to-end UI workflows, stacked drawer/modal focus (`Escape`), and responsive layouts (`1440px`, `768px`, `390px`) require manual browser verification; desktop screenshots of the seven main views are included in [Application Screenshots](#application-screenshots).
+### Browser Testing Limitations
+- **Automated Chrome Browser QA was unavailable (`Blocked / Not Executed`)** because Chrome remote debugging (`DevToolsActivePort`) was missing in this environment (`ENOENT ... DevToolsActivePort`).
+- The seven screenshots under [Application Screenshots](#application-screenshots) were captured manually on desktop and do **not** represent automated browser test results.
+- Interactive workflows (Duplicate Detection modal debouncing, Smart Triage `Analyze Issue`, elevated `IssueDetailDrawer` delete confirmation layering and `Escape` behavior, debounced search, Sprint creation/completion, Analytics date filtering) and tablet/mobile widths (`768px`, `390px`) still require manual verification in a browser.
 
 ---
 
-## Deployment Instructions
+## Code0 Experience (Read-Only Investigation Log)
 
-DevTrack Pro supports split deployment (e.g., **Render / Railway** for `server/` and **Vercel / Netlify** for `client/`):
-1. **Backend (`server/`)**: Build `npm install`, Start `npm start`, Health check `/api/health/ready`, Env vars: `NODE_ENV=production`, `PORT`, `MONGO_URI`, `CLIENT_URL=https://<frontend-domain>`. Allowlist backend egress IPs in Atlas Network Access.
-2. **Frontend (`client/`)**: Build `npm run build`, Output `dist`, Env var: `VITE_API_BASE_URL=https://<backend-domain>`.
+Code0 was used exclusively as a **read-only investigation assistant** during repository analysis. Code0 did **not** author the final production fixes or committed test suite; code changes, bug fixes, and automated `node:test` suites were implemented and verified separately using Antigravity. *(Prompt summaries below are paraphrased task descriptions because the original verbatim prompt transcripts were not archived.)*
+
+### 1. MERN Architecture Exploration
+- **Paraphrased task given to Code0:** Inspect the DevTrack MERN codebase layout and explain how requests flow from Express routes through controllers, services, and MongoDB models.
+- **What Code0 helped investigate:** Project structure (`server/` and `client/src/`), `server/config/` database setup, Express route mounts in `server/server.js`, and responsibilities across controllers and services.
+- **What was independently checked:** Reviewed `server/server.js`, `server/config/db.js`, `server/routes/*.js`, `server/controllers/*.js`, and `client/src/App.jsx` directly in the workspace.
+- **Outcome:** Clarified the layered MERN architecture and separation of validation, controller orchestration, and domain service logic before making edits.
+
+### 2. SLA, Smart Triage, and Duplicate Detection Investigation
+- **Paraphrased task given to Code0:** Explain how SLA policy deadlines, deterministic Smart Triage priority scoring, and duplicate detection candidate matching are implemented in the backend services.
+- **What Code0 helped investigate:** `server/services/slaService.js` priority policy windows and `$expr` SLA filtering, plus `server/services/triageService.js` weighted triage dimensions, `200`-issue candidate window, and normalized token Jaccard similarity.
+- **What was independently checked:** Inspected `slaService.js`, `triageService.js`, `issueController.js`, and `TriagePanel.jsx` / `IssueFormModal.jsx` to verify policy hours (`24h`/`48h`/`120h`/`240h`), all seven `TRIAGE_DIMENSIONS` regexes, and `550ms` UI debouncing.
+- **Outcome:** Verified that SLA tracking, Smart Triage, and duplicate suggestions rely strictly on deterministic server-side rules and Jaccard token overlap without external AI APIs or ML models.
+
+### 3. Similarity Threshold Consistency and Test Coverage Investigation
+- **Paraphrased task given to Code0:** Check whether duplicate detection and Smart Triage apply `DUPLICATE_SIMILARITY_THRESHOLD` consistently and identify automated test coverage gaps.
+- **What Code0 helped investigate:** Differences in threshold constants inside `server/services/triageService.js` and missing automated unit test coverage under `server/test/`.
+- **What was independently checked:** Audited `triageService.js` directly, confirming that `findSimilarIssues()` referenced `SIMILARITY_THRESHOLD` (`0.2`) while `findPossibleDuplicates()` referenced `DUPLICATE_SIMILARITY_THRESHOLD` (configurable env override). Verified `server/package.json` and ensured Node's built-in `node:test` runner was used cleanly.
+- **Outcome:** Surfaced both the threshold inconsistency and lack of unit coverage. The production threshold fix (`triageService.js`) and the committed `node:test` regression suites (`server/test/triage.test.js`, `server/test/issueController.test.js`) were implemented and verified separately afterward, not by Code0.
+
+---
+
+## Assessment Requirement Mapping
+
+| Frigga Cloud Requirement | Repository Implementation & Documentation | Current Verification / Status |
+|---|---|---|
+| Functional MERN application | React 19 + Vite (`client/`), Express 5 + Node.js (`server/`), Mongoose 9 / MongoDB | `npm run build` (`47` modules) and `node --check` (`31` files) pass locally. |
+| Practical engineering workflows | Projects, Issues (`DEV-###` keys), Bug Reports, Duplicate Detection, Timeline & Comments, SLA, Sprints, Smart Triage, Analytics, GitHub Links | Backend API logic verified via unit tests and local API runs; some interactive/responsive UI flows still require manual browser verification. |
+| Code quality & maintainable architecture | Separate `routes/`, `controllers/`, `services/`, `middleware/`, `models/`; modular `client/src/api/`, `components/`, `pages/`, `utils/` | `oxlint` passes with `0` warnings / `0` errors; `npm test` (`23/23`) passes. |
+| API & database integration | REST endpoints under `/api/*`, Mongoose schemas/indexes, MongoDB `$facet` / `$lookup` analytics, atomic `Counter` allocation | Verified locally against `devtrack_feature1_test`; backend hosted on Render with MongoDB Atlas. |
+| Validation & error handling | `validationMiddleware.js`, `errorMiddleware.js`, `400`/`404`/`409` JSON error schema without production stack leaks | Verified in source and `issueController.test.js` (`8/8` tests). |
+| Testing & bug fixing | Reproducible `node:test` suites (`triage.test.js`, `issueController.test.js`), fixed threshold mismatch, cross-project sprint validation, search max length, dialog `z-index`/`Escape`, search debounce, and stale-loader guards | `23/23` committed unit tests pass; browser smoke QA still needed for interactive UI fixes. |
+| Documentation & Known Limitations | Comprehensive root `README.md`, `client/README.md`, `.env.example` templates, `7` desktop screenshots, transparent limitations | Complete with live demo and backend API links. |
+| Mandatory Code0 usage (`3–5` activities) | Documented read-only investigation log (`3` activities) above | Documented honestly without fabricated prompts or code claims. |
+| Public GitHub & Demonstration link | Public repo: [vyshnavichaganti/devtrack](https://github.com/vyshnavichaganti/devtrack) | Live frontend: [client-pi-three-75.vercel.app](https://client-pi-three-75.vercel.app/) · Backend API: [devtrack-api-625p.onrender.com](https://devtrack-api-625p.onrender.com) |
+
+---
+
+## Production Deployment Architecture
+
+- **Live Frontend Demo (Vercel):** [https://client-pi-three-75.vercel.app/](https://client-pi-three-75.vercel.app/)
+- **Production Backend API (Render):** [https://devtrack-api-625p.onrender.com](https://devtrack-api-625p.onrender.com)
+- **Production Database:** **MongoDB Atlas**
+
+DevTrack Pro uses split production hosting (**Vercel** for `client/`, **Render** for `server/`, and **MongoDB Atlas** for persistence):
+1. **Backend on Render (`server/`)**: Root Directory `server`, Build `npm install`, Start `npm start` (`node server.js`, `engines.node >= 20.0.0`), Health Check Path `/api/health/ready`. Required env vars: `NODE_ENV=production`, `MONGO_URI` (MongoDB Atlas URI), `CLIENT_URL=https://client-pi-three-75.vercel.app` (optional `NODE_VERSION=24.15.0`). Allowlist Render's outbound egress IPs in **MongoDB Atlas -> Network Access**.
+2. **Frontend on Vercel (`client/`)**: Framework Preset `Vite`, Root Directory `client`, Build `npm run build`, Output Directory `dist`. Required env var: `VITE_API_BASE_URL=https://devtrack-api-625p.onrender.com`.
 
 ---
 
 ## Known Limitations
 
-- **Deterministic / Non-AI Triage & Duplicate Detection**: Uses transparent keyword rules and Jaccard token overlap across the latest 200 issues—no AI/LLM or semantic embeddings.
-- **Manual GitHub Links**: PR/Commit URLs and statuses are stored manually without GitHub OAuth, webhooks, or live status sync.
-- **No Authentication**: `assignee` and `author` are display-name strings; multi-user auth/RBAC is out of scope.
-- **Dashboard / Kanban Cap**: Dashboard/Kanban views fetch up to `limit=100` issues via `GET /api/issues?limit=100`, while `GET /api/analytics` aggregates across the full database.
-- **Single-Node Rate Limiter**: `createRateLimiter` stores counters in memory (`server/middleware/securityMiddleware.js`).
+- **No Authentication or Authorization**: `assignee` and comment `author` are free-text display names; user accounts, login, and role-based access control are out of scope.
+- **Deterministic / Rule-Based Smart Triage**: Priority scoring and confidence use transparent regex keyword weights (`7` dimensions) rather than external AI APIs, LLMs, or trained ML models.
+- **Rule-Based Duplicate Detection**: Duplicate suggestions compute normalized Jaccard token similarity across up to the latest `200` issues; no semantic embeddings or AI search are used.
+- **Manual GitHub Links Only**: GitHub PR/Commit URLs and statuses (`open`, `merged`, `closed`, `unknown`) are entered manually with strict URL validation—there is no GitHub OAuth, webhooks, or live API synchronization.
+- **`100`-Issue Cap on Overview / Board Views**: `DashboardPage` lists/charts, `KanbanPage`, and `ProjectsPage` / `ProjectDetailModal` issue counts fetch via `GET /api/issues?limit=100`, whereas `GET /api/analytics` aggregates across the full database.
+- **Single-Node In-Memory Rate Limiter**: `createRateLimiter` (`server/middleware/securityMiddleware.js`) stores counters in memory for a single Node.js instance (`300` API req / 15m, `60` triage req / 15m) and resets on server restart/spin-down.
+- **Automated Browser E2E Limitation**: Automated Chrome DevTools browser QA was blocked (`DevToolsActivePort` unavailable); manual browser checks of recent interactive fixes and responsive breakpoints remain recommended. Free-tier Render instances may also experience cold-start latency after inactivity.
