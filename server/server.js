@@ -1,5 +1,7 @@
 const path = require('node:path');
-require('dotenv').config({ path: path.join(__dirname, '.env') });
+if (process.env.NODE_ENV !== 'test') {
+  require('dotenv').config({ path: path.join(__dirname, '.env') });
+}
 
 const express = require('express');
 const cors = require('cors');
@@ -93,6 +95,9 @@ const startServer = async () => {
     });
   } catch (error) {
     console.error(`Failed to start server: ${error.message}`);
+    if (process.env.NODE_ENV === 'test') {
+      throw error;
+    }
     process.exit(1);
   }
 };
