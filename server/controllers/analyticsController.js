@@ -1,11 +1,12 @@
 const mongoose = require('mongoose');
 const Issue = require('../models/Issue');
 const Sprint = require('../models/Sprint');
-const { SLA_POLICY_HOURS } = require('../services/slaService');
-
-const HOUR_MS = 60 * 60 * 1000;
-const MAX_AT_RISK_WINDOW_MS = 24 * HOUR_MS;
-const AT_RISK_RATIO = 0.25;
+const {
+  HOUR_MS,
+  buildDueAtMongoExpr,
+  buildAtRiskThresholdMongoExpr,
+  buildResolvedAtMongoExpr,
+} = require('../services/slaService');
 
 const parseEndDate = (raw) => {
   if (!raw) return null;
@@ -45,70 +46,18 @@ const getAnalytics = async (req, res, next) => {
       if (parsedEnd) issueMatch.createdAt.$lte = parsedEnd;
     }
 
-    const effectiveDueAtExpr = {
-      $ifNull: [
-        '$slaDueAt',
-        {
-          $ifNull: [
-            '$dueDate',
-            {
-              $add: [
-                '$createdAt',
-                {
-                  $multiply: [
-                    {
-                      $switch: {
-                        branches: [
-                          {
-                            case: { $eq: ['$priority', 'critical'] },
-                            then: SLA_POLICY_HOURS.critical,
-                          },
-                          {
-                            case: { $eq: ['$priority', 'high'] },
-                            then: SLA_POLICY_HOURS.high,
-                          },
-                          {
-                            case: { $eq: ['$priority', 'medium'] },
-                            then: SLA_POLICY_HOURS.medium,
-                          },
-                          {
-                            case: { $eq: ['$priority', 'low'] },
-                            then: SLA_POLICY_HOURS.low,
-                          },
-                        ],
-                        default: SLA_POLICY_HOURS.medium,
-                      },
-                    },
-                    HOUR_MS,
-                  ],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    };
+    const effectiveDueAtExpr = buildDueAtMongoExpr();
 
     // Historical completed issues without resolvedAt fall back to updatedAt for SLA and resolution metrics
     const effectiveResolvedAtExpr = {
       $cond: [
         { $eq: ['$status', 'done'] },
-        { $ifNull: ['$resolvedAt', '$updatedAt'] },
+        buildResolvedAtMongoExpr(),
         null,
       ],
     };
 
-    const slaThresholdExpr = {
-      $min: [
-        MAX_AT_RISK_WINDOW_MS,
-        {
-          $multiply: [
-            AT_RISK_RATIO,
-            { $multiply: [{ $ifNull: ['$slaTargetHours', SLA_POLICY_HOURS.medium] }, HOUR_MS] },
-          ],
-        },
-      ],
-    };
+    const slaThresholdExpr = buildAtRiskThresholdMongoExpr();
 
     const issuePipeline = [
       { $match: issueMatch },

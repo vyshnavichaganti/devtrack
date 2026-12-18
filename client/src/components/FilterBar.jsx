@@ -43,6 +43,10 @@ export function FilterBar({
     return () => window.clearTimeout(timer);
   }, [searchInput, filters.search]);
 
+  const visibleSprints = filters.project
+    ? sprints.filter((sp) => (sp.project?._id || sp.project) === filters.project)
+    : sprints;
+
   const hasActiveFilters = Boolean(
     searchInput ||
       filters.search ||
@@ -108,7 +112,7 @@ export function FilterBar({
           >
             <option value="">All Sprints</option>
             <option value="unassigned">Backlog (No Sprint)</option>
-            {sprints.map((sp) => (
+            {visibleSprints.map((sp) => (
               <option key={sp._id} value={sp._id}>
                 {sp.name} ({sp.status})
               </option>

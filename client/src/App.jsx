@@ -502,14 +502,31 @@ function App() {
     }
   };
 
+  const applyProjectAwareFilter = (prev, field, value) => {
+    if (field !== 'project') {
+      return { ...prev, [field]: value };
+    }
+    const keepSprint =
+      !prev.sprint ||
+      !value ||
+      prev.sprint === 'unassigned' ||
+      sprints.some(
+        (sp) => sp._id === prev.sprint && (sp.project?._id || sp.project) === value
+      );
+    return { ...prev, project: value, sprint: keepSprint ? prev.sprint : '' };
+  };
+
   const handleIssueFilterChange = (field, value) => {
     setIssuesLoading(true);
-    setIssueFilters((prev) => ({ ...prev, [field]: value, page: 1 }));
+    setIssueFilters((prev) => ({
+      ...applyProjectAwareFilter(prev, field, value),
+      page: 1,
+    }));
   };
 
   const handleKanbanFilterChange = (field, value) => {
     setKanbanLoading(true);
-    setKanbanFilters((prev) => ({ ...prev, [field]: value }));
+    setKanbanFilters((prev) => applyProjectAwareFilter(prev, field, value));
   };
 
   const openNewIssueModal = (defaultProjectId = '', defaultSprintId = '') => {

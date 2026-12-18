@@ -110,6 +110,69 @@ const serializeIssueWithSla = (issueDoc, now = new Date()) => {
   return plain;
 };
 
+const buildDueAtMongoExpr = () => ({
+  $ifNull: [
+    '$slaDueAt',
+    {
+      $ifNull: [
+        '$dueDate',
+        {
+          $add: [
+            '$createdAt',
+            {
+              $multiply: [
+                {
+                  $ifNull: [
+                    '$slaTargetHours',
+                    {
+                      $switch: {
+                        branches: [
+                          {
+                            case: { $eq: ['$priority', 'critical'] },
+                            then: SLA_POLICY_HOURS.critical,
+                          },
+                          {
+                            case: { $eq: ['$priority', 'high'] },
+                            then: SLA_POLICY_HOURS.high,
+                          },
+                          {
+                            case: { $eq: ['$priority', 'medium'] },
+                            then: SLA_POLICY_HOURS.medium,
+                          },
+                          {
+                            case: { $eq: ['$priority', 'low'] },
+                            then: SLA_POLICY_HOURS.low,
+                          },
+                        ],
+                        default: SLA_POLICY_HOURS.medium,
+                      },
+                    },
+                  ],
+                },
+                HOUR_MS,
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ],
+});
+
+const buildAtRiskThresholdMongoExpr = () => ({
+  $min: [
+    MAX_AT_RISK_WINDOW_MS,
+    {
+      $multiply: [
+        AT_RISK_RATIO,
+        { $multiply: [{ $ifNull: ['$slaTargetHours', SLA_POLICY_HOURS.medium] }, HOUR_MS] },
+      ],
+    },
+  ],
+});
+
+const buildResolvedAtMongoExpr = () => ({ $ifNull: ['$resolvedAt', '$updatedAt'] });
+
 /**
  * Build a native MongoDB filter condition for `slaStatus` so filtering
  * executes inside MongoDB before pagination (.skip / .limit).
@@ -117,40 +180,9 @@ const serializeIssueWithSla = (issueDoc, now = new Date()) => {
 const buildSlaMongoFilter = (slaStatus, now = new Date()) => {
   if (!slaStatus) return null;
 
-  const dueExpr = {
-    $ifNull: [
-      '$slaDueAt',
-      {
-        $ifNull: [
-          '$dueDate',
-          {
-            $add: [
-              '$createdAt',
-              {
-                $multiply: [
-                  { $ifNull: ['$slaTargetHours', SLA_POLICY_HOURS.medium] },
-                  HOUR_MS,
-                ],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  };
-
-  const resolvedExpr = { $ifNull: ['$resolvedAt', '$updatedAt'] };
-  const thresholdExpr = {
-    $min: [
-      MAX_AT_RISK_WINDOW_MS,
-      {
-        $multiply: [
-          AT_RISK_RATIO,
-          { $multiply: [{ $ifNull: ['$slaTargetHours', SLA_POLICY_HOURS.medium] }, HOUR_MS] },
-        ],
-      },
-    ],
-  };
+  const dueExpr = buildDueAtMongoExpr();
+  const resolvedExpr = buildResolvedAtMongoExpr();
+  const thresholdExpr = buildAtRiskThresholdMongoExpr();
   const remainingExpr = { $subtract: [dueExpr, now] };
 
   if (slaStatus === 'met') {
@@ -200,9 +232,15 @@ const buildSlaMongoFilter = (slaStatus, now = new Date()) => {
 module.exports = {
   SLA_POLICY_HOURS,
   SLA_STATUSES,
+  HOUR_MS,
+  MAX_AT_RISK_WINDOW_MS,
+  AT_RISK_RATIO,
   getTargetHoursForPriority,
   computeSlaFields,
   evaluateSla,
   serializeIssueWithSla,
+  buildDueAtMongoExpr,
+  buildAtRiskThresholdMongoExpr,
+  buildResolvedAtMongoExpr,
   buildSlaMongoFilter,
 };
